@@ -4,48 +4,51 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
 )
 
 // M26: the first application command this bot has ever registered.
 //
 // The tests worth having here are about the two things a slash command changes rather than about
-// discordgo's plumbing: WHO the answer goes to, and whether there is one at all.
+// the library's plumbing: WHO the answer goes to, and whether there is one at all.
 
 // interaction builds an application-command interaction from a guild member with the given
 // permissions.
-func interaction(userID string, perms int64, opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.Interaction {
-	return &discordgo.Interaction{
-		Type:      discordgo.InteractionApplicationCommand,
-		ChannelID: "c1",
-		GuildID:   "g1",
-		Member: &discordgo.Member{
-			User:        &discordgo.User{ID: userID},
-			Permissions: perms,
-		},
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name: commandName,
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{{
-				Name: subWordgame, Type: discordgo.ApplicationCommandOptionSubCommand, Options: opts,
-			}},
-		},
+func interaction(userID string, perms discord.Permissions, opts ...opt) *discordguard.Interaction {
+	u := user(userID)
+	return &discordguard.Interaction{
+		Type:        discord.InteractionTypeApplicationCommand,
+		ChannelID:   "c1",
+		GuildID:     "g1",
+		User:        u,
+		Member:      &discord.Member{User: u},
+		Permissions: perms,
+		Command:     commandName,
+		Sub:         subWordgame,
+		Options:     options(opts),
 	}
 }
 
-func wordOpt(v string) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: optWord, Type: discordgo.ApplicationCommandOptionString, Value: v,
-	}
+// opt is one command option as the guard's adapter hands it over. Parsing Discord's JSON
+// into these is discordguard's job and is tested there.
+type opt struct {
+	name string
+	v    discordguard.Option
 }
 
-func countOpt(n int) *discordgo.ApplicationCommandInteractionDataOption {
-	// A JSON number arrives as a float64, which is what IntValue converts. Building it as one
-	// here rather than as an int is the difference between testing the parse and testing a
-	// value the gateway would never produce.
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: optCount, Type: discordgo.ApplicationCommandOptionInteger, Value: float64(n),
+func options(opts []opt) map[string]discordguard.Option {
+	out := map[string]discordguard.Option{}
+	for _, o := range opts {
+		out[o.name] = o.v
 	}
+	return out
 }
+
+func wordOpt(v string) opt { return strOpt(optWord, v) }
+
+func countOpt(n int) opt { return intOpt(optCount, n) }
 
 // TestARefusedSlashCommandAnswersPrivately.
 //
@@ -61,7 +64,7 @@ func countOpt(n int) *discordgo.ApplicationCommandInteractionDataOption {
 func TestARefusedSlashCommandAnswersPrivately(t *testing.T) {
 	s, guard, _, _ := fixtureGauntlet(t)
 
-	s.handleInteraction(interaction(snowflake(999), 0))
+	s.handleInteraction(interaction(flake(999), 0))
 
 	replies := guard.responded()
 	if len(replies) != 1 {
@@ -85,7 +88,7 @@ func TestAnAdministratorCanStartAPuzzleWithNoBootstrapAdmin(t *testing.T) {
 	opts.AdminUserIDs = nil
 	s, guard, _, _ := fixtureDictOpts(t, opts)
 
-	s.handleInteraction(interaction(snowflake(500), discordgo.PermissionAdministrator))
+	s.handleInteraction(interaction(flake(500), discord.PermissionAdministrator))
 
 	onePuzzle(t, guard)
 	replies := guard.responded()
@@ -101,7 +104,7 @@ func TestAnAdministratorCanStartAPuzzleWithNoBootstrapAdmin(t *testing.T) {
 func TestThePuzzleIsPublicAndTheAcknowledgementIsNot(t *testing.T) {
 	s, guard, _, _ := fixtureGauntlet(t)
 
-	s.handleInteraction(interaction(snowflake(1), 0)) // the bootstrap admin
+	s.handleInteraction(interaction(flake(1), 0)) // the bootstrap admin
 
 	puzzle := onePuzzle(t, guard)
 
@@ -128,7 +131,7 @@ func TestEveryExitAnswersTheCaller(t *testing.T) {
 		opts.Enabled = false
 		s, guard, _, _ := fixtureDictOpts(t, opts)
 
-		s.handleInteraction(interaction(snowflake(1), 0))
+		s.handleInteraction(interaction(flake(1), 0))
 		if got := guard.responded(); len(got) != 1 {
 			t.Errorf("responses = %v, want one saying the feature is off", got)
 		}
@@ -136,8 +139,8 @@ func TestEveryExitAnswersTheCaller(t *testing.T) {
 
 	t.Run("a game is already running", func(t *testing.T) {
 		s, guard, _, _ := fixtureGauntlet(t)
-		s.handleInteraction(interaction(snowflake(1), 0))
-		s.handleInteraction(interaction(snowflake(1), 0))
+		s.handleInteraction(interaction(flake(1), 0))
+		s.handleInteraction(interaction(flake(1), 0))
 
 		replies := guard.responded()
 		if len(replies) != 2 {
@@ -150,7 +153,7 @@ func TestEveryExitAnswersTheCaller(t *testing.T) {
 
 	t.Run("an unusable planted word", func(t *testing.T) {
 		s, guard, _, _ := fixtureGauntlet(t)
-		s.handleInteraction(interaction(snowflake(1), 0, wordOpt("aa")))
+		s.handleInteraction(interaction(flake(1), 0, wordOpt("aa")))
 
 		replies := guard.responded()
 		if len(replies) != 1 {
@@ -166,7 +169,7 @@ func TestEveryExitAnswersTheCaller(t *testing.T) {
 	t.Run("the guard refuses the puzzle", func(t *testing.T) {
 		s, guard, manager, _ := fixtureGauntlet(t)
 		guard.refuse = true
-		s.handleInteraction(interaction(snowflake(1), 0))
+		s.handleInteraction(interaction(flake(1), 0))
 		guard.refuse = false
 
 		// Nothing was sent, including the answer, because the guard refused that too. What
@@ -183,7 +186,7 @@ func TestEveryExitAnswersTheCaller(t *testing.T) {
 func TestACountRunsAGauntletAndAWordPlantsOne(t *testing.T) {
 	t.Run("count", func(t *testing.T) {
 		s, guard, _, _ := fixtureGauntlet(t)
-		s.handleInteraction(interaction(snowflake(1), 0, countOpt(3)))
+		s.handleInteraction(interaction(flake(1), 0, countOpt(3)))
 
 		posts := guard.posts()
 		if len(posts) != 1 || !strings.Contains(posts[0], "round 1/3") {
@@ -196,7 +199,7 @@ func TestACountRunsAGauntletAndAWordPlantsOne(t *testing.T) {
 		// theWord is the fixture's only dictionary entry, so planting it is indistinguishable
 		// from drawing it. "banana" is not in that dictionary, which is what makes this test
 		// prove the plant went through.
-		s.handleInteraction(interaction(snowflake(1), 0, wordOpt("banana")))
+		s.handleInteraction(interaction(flake(1), 0, wordOpt("banana")))
 
 		posts := guard.posts()
 		if len(posts) != 1 {
@@ -214,7 +217,7 @@ func TestACountRunsAGauntletAndAWordPlantsOne(t *testing.T) {
 	// request nobody would have to think about.
 	t.Run("both prefers the count", func(t *testing.T) {
 		s, guard, _, _ := fixtureGauntlet(t)
-		s.handleInteraction(interaction(snowflake(1), 0, wordOpt("banana"), countOpt(2)))
+		s.handleInteraction(interaction(flake(1), 0, wordOpt("banana"), countOpt(2)))
 
 		posts := guard.posts()
 		if len(posts) != 1 || !strings.Contains(posts[0], "round 1/2") {
@@ -230,9 +233,9 @@ func TestInteractionRequesterFailsClosed(t *testing.T) {
 		t.Errorf("a nil interaction produced %+v, want the zero value", got)
 	}
 
-	dm := &discordgo.Interaction{ChannelID: "d1", User: &discordgo.User{ID: snowflake(7)}}
+	dm := &discordguard.Interaction{ChannelID: "d1", User: user(flake(7))}
 	got := interactionRequester(dm)
-	if got.UserID != snowflake(7) {
+	if got.UserID != flake(7) {
 		t.Errorf("UserID = %q, want the DM's user", got.UserID)
 	}
 	if got.Permissions != 0 {
@@ -246,16 +249,17 @@ func TestInteractionRequesterFailsClosed(t *testing.T) {
 func TestOnlyOurOwnCommandIsHandled(t *testing.T) {
 	s, guard, _, _ := fixtureGauntlet(t)
 
-	other := interaction(snowflake(1), 0)
-	other.Data = discordgo.ApplicationCommandInteractionData{Name: "somebodyelses"}
-	s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: other})
+	other := interaction(flake(1), 0)
+	other.Command = "somebodyelses"
+	s.route(other)
 
-	component := interaction(snowflake(1), 0)
-	component.Type = discordgo.InteractionMessageComponent
-	s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: component})
+	component := interaction(flake(1), 0)
+	component.Type = discord.InteractionTypeComponent
+	s.route(component)
 
-	s.onInteraction(nil, &discordgo.InteractionCreate{})
-	s.onInteraction(nil, nil)
+	s.route(&discordguard.Interaction{Type: discord.InteractionTypeAutocomplete})
+	s.onInteraction(&events.InteractionCreate{})
+	s.onInteraction(nil)
 
 	if got := guard.responded(); len(got) != 0 {
 		t.Errorf("responded to an interaction that was not ours: %v", got)
@@ -279,7 +283,7 @@ func TestTheRegisteredCommandMatchesWhatTheHandlerReads(t *testing.T) {
 		boardCommandName:  {optScope},
 	}
 
-	defs := definitions(true, false)
+	defs := slashes(t, definitions(true, false))
 	if len(defs) != len(want) {
 		t.Fatalf("definitions() returned %d commands, want %d", len(defs), len(want))
 	}
@@ -292,11 +296,16 @@ func TestTheRegisteredCommandMatchesWhatTheHandlerReads(t *testing.T) {
 		}
 		names := map[string]bool{}
 		for _, o := range def.Options {
-			names[o.Name] = true
+			names[o.OptionName()] = true
 			// A subcommand's own options, which is where /game's live.
-			for _, sub := range o.Options {
-				names[sub.Name] = true
+			if sub, ok := o.(discord.ApplicationCommandOptionSubCommand); ok {
+				for _, so := range sub.Options {
+					names[so.OptionName()] = true
+				}
 			}
+		}
+		if len(def.Contexts) != 1 || def.Contexts[0] != discord.InteractionContextTypeGuild {
+			t.Errorf("/%s is offered outside guilds; every handler refuses a DM", def.Name)
 		}
 		for _, opt := range options {
 			if !names[opt] {
@@ -311,7 +320,7 @@ func TestTheRegisteredCommandMatchesWhatTheHandlerReads(t *testing.T) {
 	}
 	// And the other direction, which a leftover top-level /wheel after M37 would fail: every
 	// registered command, with every game on, is one onInteraction dispatches.
-	for _, def := range definitions(true, true) {
+	for _, def := range slashes(t, definitions(true, true)) {
 		switch def.Name {
 		case commandName, configCommandName, boardCommandName, walletCommandName:
 		default:
@@ -326,7 +335,7 @@ func TestTheRegisteredCommandMatchesWhatTheHandlerReads(t *testing.T) {
 	// With word games off, the two commands that ARE the feature go away and the leaderboard
 	// stays. !leaderboard has never been gated on the flag, because its chat half reads the
 	// stats bucket, which is populated on every message.
-	off := definitions(false, false)
+	off := slashes(t, definitions(false, false))
 	if len(off) != 1 || off[0].Name != boardCommandName {
 		t.Errorf("with word games off the registered set is %v, want just /%s",
 			off, boardCommandName)
@@ -339,24 +348,31 @@ func TestTheRegisteredCommandMatchesWhatTheHandlerReads(t *testing.T) {
 func TestGameRoutesOnItsSubcommand(t *testing.T) {
 	s, guard, _, _ := fixtureDictOpts(t, enabled())
 
-	s.onInteraction(nil, &discordgo.InteractionCreate{
-		Interaction: interaction(snowflake(500), discordgo.PermissionAdministrator),
-	})
+	s.route(interaction(flake(500), discord.PermissionAdministrator))
 	onePuzzle(t, guard)
 
-	bare := interaction(snowflake(500), discordgo.PermissionAdministrator)
-	bare.Data = discordgo.ApplicationCommandInteractionData{Name: commandName}
-	stale := interaction(snowflake(500), discordgo.PermissionAdministrator)
-	stale.Data = discordgo.ApplicationCommandInteractionData{
-		Name: commandName,
-		Options: []*discordgo.ApplicationCommandInteractionDataOption{{
-			Name: "tetris", Type: discordgo.ApplicationCommandOptionSubCommand,
-		}},
-	}
+	bare := interaction(flake(500), discord.PermissionAdministrator)
+	bare.Sub = ""
+	stale := interaction(flake(500), discord.PermissionAdministrator)
+	stale.Sub = "tetris"
 	before := len(guard.responded())
-	s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: bare})
-	s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: stale})
+	s.route(bare)
+	s.route(stale)
 	if got := guard.responded(); len(got) != before {
 		t.Errorf("answered a /game with no known subcommand: %v", got[before:])
 	}
+}
+
+// slashes reads definitions as the slash commands they all are.
+func slashes(t *testing.T, defs []discord.ApplicationCommandCreate) []discord.SlashCommandCreate {
+	t.Helper()
+	out := make([]discord.SlashCommandCreate, 0, len(defs))
+	for _, d := range defs {
+		sc, ok := d.(discord.SlashCommandCreate)
+		if !ok {
+			t.Fatalf("%T is not a slash command", d)
+		}
+		out = append(out, sc)
+	}
+	return out
 }

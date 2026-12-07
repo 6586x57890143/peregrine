@@ -1,10 +1,12 @@
 package channels_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/activity"
 	"github.com/6586x57890143/peregrine/internal/channels"
@@ -155,43 +157,62 @@ func TestNotSafeForWorkChecksTheFlagAndTheName(t *testing.T) {
 	}
 }
 
-// TestTheStateResolverFailsClosed. A nil session, a session with no state cache, and a channel
-// the cache has never seen all have to report "no", because both questions this package answers
-// decide whether the bot publishes something.
-func TestTheStateResolverFailsClosed(t *testing.T) {
-	cases := map[string]*discordgo.Session{
-		"nil session": nil,
-		"no state":    {},
-		"empty state": {State: discordgo.NewState()},
+// chanOf is a channel as Discord sends it: disgo's channel fields are unexported, so a test
+// builds one the way the gateway does.
+func chanOf(t *testing.T, js string) discord.GuildChannel {
+	t.Helper()
+	var c discord.UnmarshalChannel
+	if err := json.Unmarshal([]byte(js), &c); err != nil {
+		t.Fatalf("channel %s: %v", js, err)
 	}
-	for name, session := range cases {
+	return c.Channel.(discord.GuildChannel)
+}
+
+// fakeCache is disgo's channel cache with holes in it.
+type fakeCache map[snowflake.ID]discord.GuildChannel
+
+func (f fakeCache) Channel(id snowflake.ID) (discord.GuildChannel, bool) {
+	c, ok := f[id]
+	return c, ok
+}
+
+// TestTheCacheResolverFailsClosed. No cache, a channel the cache has never seen, and an ID that
+// is not a snowflake all have to report "no", because both questions this package answers
+// decide whether the bot publishes something.
+func TestTheCacheResolverFailsClosed(t *testing.T) {
+	for name, c := range map[string]struct {
+		cache channels.Cache
+		id    string
+	}{
+		"nil cache":   {nil, "1"},
+		"empty cache": {fakeCache{}, "1"},
+		"not an id":   {fakeCache{}, "c1"},
+	} {
 		t.Run(name, func(t *testing.T) {
-			if _, ok := channels.FromSession(session).Channel("c1"); ok {
-				t.Error("resolved a channel that the state cache cannot know about")
+			if _, ok := channels.FromCache(c.cache).Channel(c.id); ok {
+				t.Error("resolved a channel that the cache cannot know about")
 			}
 		})
 	}
 }
 
-// TestTheStateResolverReadsTheCache, so the fail-closed test above is not passing because the
-// resolver never works.
-func TestTheStateResolverReadsTheCache(t *testing.T) {
-	s := &discordgo.Session{State: discordgo.NewState()}
-	if err := s.State.GuildAdd(&discordgo.Guild{ID: "g1"}); err != nil {
-		t.Fatalf("GuildAdd: %v", err)
+// TestTheCacheResolverReadsTheCache, so the fail-closed test above is not passing because the
+// resolver never works. A thread takes its NSFW flag and its privacy from its channel.
+func TestTheCacheResolverReadsTheCache(t *testing.T) {
+	cache := fakeCache{
+		10: chanOf(t, `{"id":"10","guild_id":"5","name":"memes","type":0,"nsfw":true}`),
+		11: chanOf(t, `{"id":"11","guild_id":"5","name":"chat","type":11,"parent_id":"10"}`),
 	}
-	if err := s.State.ChannelAdd(&discordgo.Channel{
-		ID: "c1", GuildID: "g1", Name: "memes", Type: discordgo.ChannelTypeGuildText, NSFW: true,
-	}); err != nil {
-		t.Fatalf("ChannelAdd: %v", err)
-	}
-
-	info, ok := channels.FromSession(s).Channel("c1")
+	info, ok := channels.FromCache(cache).Channel("10")
 	if !ok {
-		t.Fatal("a channel in the state cache did not resolve")
+		t.Fatal("a channel in the cache did not resolve")
 	}
-	if info.Name != "memes" || !info.Text || !info.NSFW {
-		t.Errorf("info = %+v, want the cached channel's name, type and NSFW flag", info)
+	if info.Name != "memes" || !info.Text || !info.NSFW || info.GuildID != "5" || info.ID != "10" {
+		t.Errorf("info = %+v, want the cached channel's name, guild, type and NSFW flag", info)
+	}
+	thread, ok := channels.FromCache(cache).Channel("11")
+	if !ok || !thread.NSFW || thread.Text {
+		t.Errorf("thread = %+v, %v: want its channel's NSFW flag and not a text channel", thread, ok)
 	}
 }
 
@@ -245,20 +266,19 @@ func TestBusiestReadsItsAllowlistPerGuildToo(t *testing.T) {
 // TestHidden. A channel is private when its @everyone overwrite denies View Channel, a
 // private thread always is, and a public thread is as private as its channel.
 func TestHidden(t *testing.T) {
-	deny := &discordgo.PermissionOverwrite{ID: "g", Type: discordgo.PermissionOverwriteTypeRole, Deny: discordgo.PermissionViewChannel}
-	other := &discordgo.PermissionOverwrite{ID: "mods", Type: discordgo.PermissionOverwriteTypeRole, Deny: discordgo.PermissionViewChannel}
-	open := &discordgo.Channel{ID: "c", GuildID: "g", Type: discordgo.ChannelTypeGuildText, PermissionOverwrites: []*discordgo.PermissionOverwrite{other}}
-	staff := &discordgo.Channel{ID: "s", GuildID: "g", Type: discordgo.ChannelTypeGuildText, PermissionOverwrites: []*discordgo.PermissionOverwrite{deny}}
-	thread := &discordgo.Channel{ID: "t", GuildID: "g", Type: discordgo.ChannelTypeGuildPublicThread, ParentID: "s"}
+	open := chanOf(t, `{"id":"20","guild_id":"5","type":0,"permission_overwrites":[{"id":"6","type":0,"allow":"0","deny":"1024"}]}`)
+	staff := chanOf(t, `{"id":"21","guild_id":"5","type":0,"permission_overwrites":[{"id":"5","type":0,"allow":"0","deny":"1024"}]}`)
+	thread := chanOf(t, `{"id":"22","guild_id":"5","type":11,"parent_id":"21"}`)
+	private := chanOf(t, `{"id":"23","guild_id":"5","type":12,"parent_id":"20"}`)
 	for name, c := range map[string]struct {
-		ch, parent *discordgo.Channel
+		ch, parent discord.GuildChannel
 		want       bool
 	}{
 		"open":                   {open, nil, false},
 		"staff":                  {staff, nil, true},
 		"thread in staff":        {thread, staff, true},
 		"thread in open":         {thread, open, false},
-		"private thread":         {&discordgo.Channel{Type: discordgo.ChannelTypeGuildPrivateThread}, open, true},
+		"private thread":         {private, open, true},
 		"unknown":                {nil, nil, true},
 		"thread, parent unknown": {thread, nil, true},
 	} {

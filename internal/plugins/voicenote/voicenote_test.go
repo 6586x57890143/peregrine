@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	sf "github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/core"
 )
@@ -27,14 +28,14 @@ type fakeGuard struct {
 	refuse  bool
 }
 
-func (g *fakeGuard) SendReply(_, content string, _ *discordgo.MessageReference) (*discordgo.Message, bool) {
+func (g *fakeGuard) SendReply(_, content, _ string) (*discord.Message, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse {
 		return nil, false
 	}
 	g.replies = append(g.replies, content)
-	return &discordgo.Message{ID: snowflake(850000 + len(g.replies))}, true
+	return &discord.Message{ID: sf.MustParse(snowflake(850000 + len(g.replies)))}, true
 }
 
 func (g *fakeGuard) Edit(_, _, content string) bool {
@@ -86,8 +87,8 @@ func fixture(t *testing.T, engine Engine, opts Options) (*Service, *fakeGuard) {
 	return s, guard
 }
 
-func voice() []discordgo.MessageAttachment {
-	return []discordgo.MessageAttachment{{URL: "https://cdn.example/voice-message.ogg", Filename: "voice-message.ogg"}}
+func voice() []discord.Attachment {
+	return []discord.Attachment{{URL: "https://cdn.example/voice-message.ogg", Filename: "voice-message.ogg"}}
 }
 
 // TestTheStubEngineDeclinesRatherThanFailing.
@@ -268,7 +269,7 @@ func TestOnlyAudioAttachmentsAreOffered(t *testing.T) {
 	engine := &workingEngine{text: "hello"}
 	s, guard := fixture(t, engine, Options{Enabled: true})
 
-	atts := []discordgo.MessageAttachment{
+	atts := []discord.Attachment{
 		{URL: "https://cdn.example/screenshot.png", Filename: "screenshot.png"},
 		{URL: "https://cdn.example/document.pdf", Filename: "document.pdf"},
 	}

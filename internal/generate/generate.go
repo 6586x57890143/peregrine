@@ -88,7 +88,7 @@ func (o Options) Params() markov.Params {
 }
 
 // EmojiResolver turns a :shortcode: into a Discord emote reference. Satisfied structurally
-// by the session adapter in the caller, which is what keeps discordgo out of here.
+// by core.Emoji in the caller, which is what keeps disgo out of here.
 type EmojiResolver = text.EmojiResolver
 
 // Trace is markov.Trace, aliased so a caller that wants one does not have to import the

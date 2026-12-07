@@ -4,7 +4,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/bot"
 
 	"github.com/6586x57890143/peregrine/internal/activity"
 	"github.com/6586x57890143/peregrine/internal/channels"
@@ -48,7 +48,7 @@ import (
 func registerServices(
 	registry *core.Registry,
 	cfg *config.Config,
-	session *discordgo.Session,
+	client *bot.Client,
 	corpora *storage.Set,
 	gate *safety.Gate,
 	dispatcher *core.Dispatcher,
@@ -57,12 +57,12 @@ func registerServices(
 	// The guard is the single chokepoint every outbound call goes through. Built here, once,
 	// and handed to every feature that sends anything: a rule applied at thirteen of fourteen
 	// send sites is not a rule (SPEC.md section 8, finding 8).
-	guard := discordguard.New(session, emitGate{gate: gate}, log, cfg.IgnoreChannels)
+	guard := discordguard.New(client.Rest, client, emitGate{gate: gate}, log, cfg.IgnoreChannels)
 
 	// Where people are talking and who is around, counted from the messages the gateway
 	// already delivers. One tracker for four consumers, each bringing its own window.
 	tracker := activity.New(activity.Options{})
-	resolver := channels.FromSession(session)
+	resolver := channels.FromCache(client.Caches)
 
 	// The corpus writer. One per process, and the only way anything enters the corpus.
 	learner := learn.New(gate, learn.Options{
@@ -91,12 +91,12 @@ func registerServices(
 		RoastChance:        cfg.RoastChance,
 	}
 	speaker := generate.New(corpora, dials)
-	emoji := core.SessionEmoji(session)
+	emoji := core.CacheEmoji(client.Caches)
 
 	// One member cache for every path that resolves a nickname. Bounded and TTL'd, because a
 	// permanent one makes the bot use a stale name forever and the map is keyed by person,
 	// which is a leak this repository has shipped twice (M18).
-	members := names.NewCachedSession(session, memberCacheTTL, memberCacheMax)
+	members := names.NewCachedSession(client.Rest, memberCacheTTL, memberCacheMax)
 
 	// The tuning export. Named as a variable before the features that record into it,
 	// because three of them take it: the reactor, the autonomous poster and the health
@@ -106,7 +106,7 @@ func registerServices(
 	// The SAME dials the generator was built with go into it, deliberately: an archive that
 	// recorded output without recording the numbers that produced it cannot be compared to
 	// the next one, which is the entire point of exporting anything.
-	tuningSvc := tuning.New(session, tuning.Options{
+	tuningSvc := tuning.New(client, tuning.Options{
 		Dir:              cfg.TuningDir,
 		Rotate:           cfg.TuningRotate,
 		Keep:             cfg.TuningKeep,
@@ -168,7 +168,7 @@ func registerServices(
 	// The member cache goes to games rather than to chat as of M32. The leaderboard is the
 	// only path that resolves a display name for somebody who is not the author of a message,
 	// and it moved wholesale: the reactor was carrying a cache for one closure it passed
-	// downwards. discordgo's GuildMember is an unconditional REST GET, which is why the wrapper
+	// downwards. disgo's GetMember is an unconditional REST GET, which is why the wrapper
 	// exists at all, and a GLOBAL board makes it matter more, since it ranks people who are not
 	// in the caller's guild.
 	// The wheel's puzzles, on the dictionary's rule: a list that will not load turns the wheel
@@ -228,7 +228,9 @@ func registerServices(
 	})
 
 	reactor := chat.New(chat.Deps{
-		Session:  session,
+		Client:   client,
+		Members:  members,
+		Messages: client.Rest,
 		Corpora:  corpora,
 		Gate:     gate,
 		Guard:    guard,
@@ -257,7 +259,7 @@ func registerServices(
 
 	// Ingestion, the corpus snapshots and the health report. These three were the last things
 	// in internal/legacy, which M13 deleted.
-	ingestSvc := ingest.New(session, corpora, learner, ingest.Options{
+	ingestSvc := ingest.New(client.Rest, corpora, learner, ingest.Options{
 		Tick:               cfg.IngestTick,
 		Lookback:           cfg.IngestLookback,
 		GuildConcurrency:   cfg.IngestGuildConcurrency,
@@ -267,7 +269,7 @@ func registerServices(
 	// History repair. Registered unconditionally and gated inside Start, so an operator
 	// turning it on is a restart rather than a different binary, and so the service can
 	// report what it decided.
-	repairSvc := repair.New(session, corpora, learner, repair.Options{
+	repairSvc := repair.New(client.Rest, corpora, learner, repair.Options{
 		Enabled:  cfg.RepairJobs,
 		Override: cfg.RepairBefore,
 		// Gentler than the live pass on purpose: a repair has no deadline and the bot does,
@@ -286,7 +288,7 @@ func registerServices(
 		Corpora:  corpora,
 		Queue:    dispatcher,
 		Gate:     gate,
-		Latency:  health.SessionLatency(session),
+		Latency:  health.SessionLatency(client),
 		Reporter: tuningSvc,
 		Presence: guard,
 		// The corpus word source, wired only when the operator wants that variant. Passing it
@@ -329,7 +331,7 @@ func registerServices(
 // The two health dials that are not configurable, and why.
 //
 // An operator has no reason to tune either: the latency check is cheap (it reads a value
-// discordgo already maintains rather than making a request) and the threshold is the line between
+// the gateway already maintains rather than making a request) and the threshold is the line between
 // "worth a log line" and "noise that trains you to stop reading it". Neither is a decision an
 // incident would change, which is the test internal/config applies to whether something deserves
 // a variable.

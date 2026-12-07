@@ -16,9 +16,9 @@
 // for "where should the bot speak" and "who should it bother", and it is allowed to be
 // approximate.
 //
-// It is not the state cache. discordgo's State knows a channel exists, what it is
-// called and whether it is NSFW, and its LastMessageID gives recency. It does not know
-// volume. So callers use both: this for how busy, State for what and where.
+// It is not the client's cache. That knows a channel exists, what it is called and
+// whether it is NSFW. It does not know volume. So callers use both: this for how busy,
+// the cache for what and where.
 //
 // # Bounded, because the alternative is a leak
 //

@@ -31,10 +31,10 @@ func (g *fakeGuard) React(_, messageID, _ string) bool {
 	return true
 }
 
-func (g *fakeGuard) Unreact(_, messageID, _, userID string) bool {
+func (g *fakeGuard) Unreact(_, messageID, _ string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.unreacts = append(g.unreacts, messageID+"/"+userID)
+	g.unreacts = append(g.unreacts, messageID)
 	return true
 }
 

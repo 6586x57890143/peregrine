@@ -7,8 +7,8 @@
 //
 // # Everything here reads the state cache, never REST
 //
-// discordgo maintains a channel cache from the gateway, which core.NewSession populates now
-// that it requests IntentsGuilds. Before M10a the NSFW check was a ChannelMessage request on
+// disgo maintains a channel cache from the gateway, which core.NewClient populates because it
+// requests IntentsGuilds. Before M10a the NSFW check was a ChannelMessage request on
 // every message carrying a candidate URL, purely to read one boolean, and it was probably
 // the largest rate-limit consumer in the bot. The same missing intent that meant custom
 // emotes had never worked was forcing that call (SPEC.md section 8, finding 7).
@@ -21,7 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/activity"
 )
@@ -57,20 +58,26 @@ type Info struct {
 // channel private. A server whose @everyone role can't view anything, opening
 // channels through a member role instead, reads as all public; check the
 // guild's @everyone role too if that is ever seen.
-func Hidden(ch, parent *discordgo.Channel) bool {
+func Hidden(ch, parent discord.GuildChannel) bool {
 	if ch == nil {
 		return true
 	}
-	if ch.Type == discordgo.ChannelTypeGuildPrivateThread {
+	if ch.Type() == discord.ChannelTypeGuildPrivateThread {
 		return true
 	}
-	if ch.IsThread() {
+	if IsThread(ch.Type()) {
 		return Hidden(parent, nil)
 	}
-	for _, o := range ch.PermissionOverwrites {
-		if o != nil && o.Type == discordgo.PermissionOverwriteTypeRole && o.ID == ch.GuildID && o.Deny&discordgo.PermissionViewChannel != 0 {
-			return true
-		}
+	// The @everyone role's ID is the guild's own.
+	o, ok := ch.PermissionOverwrites().Role(ch.GuildID())
+	return ok && o.Deny.Has(discord.PermissionViewChannel)
+}
+
+// IsThread is whether t is a thread of any kind.
+func IsThread(t discord.ChannelType) bool {
+	switch t {
+	case discord.ChannelTypeGuildNewsThread, discord.ChannelTypeGuildPublicThread, discord.ChannelTypeGuildPrivateThread:
+		return true
 	}
 	return false
 }
@@ -89,31 +96,43 @@ type Resolver interface {
 	Channel(id string) (Info, bool)
 }
 
-// FromSession returns a Resolver backed by discordgo's state cache.
-func FromSession(s *discordgo.Session) Resolver { return stateResolver{s: s} }
+// Cache is the slice of disgo's cache the resolver reads. cache.Caches satisfies it.
+type Cache interface {
+	Channel(channelID snowflake.ID) (discord.GuildChannel, bool)
+}
 
-type stateResolver struct{ s *discordgo.Session }
+// FromCache returns a Resolver backed by disgo's channel cache. A nil cache resolves nothing.
+func FromCache(c Cache) Resolver { return cacheResolver{c: c} }
 
-func (r stateResolver) Channel(id string) (Info, bool) {
-	if r.s == nil || r.s.State == nil {
+type cacheResolver struct{ c Cache }
+
+func (r cacheResolver) Channel(id string) (Info, bool) {
+	sid, err := snowflake.Parse(id)
+	if r.c == nil || err != nil {
 		return Info{}, false
 	}
-	ch, err := r.s.State.Channel(id)
-	if err != nil || ch == nil {
+	ch, ok := r.c.Channel(sid)
+	if !ok || ch == nil {
 		return Info{}, false
 	}
-	var parent *discordgo.Channel
-	if ch.IsThread() {
-		parent, _ = r.s.State.Channel(ch.ParentID)
+	var parent discord.GuildChannel
+	if IsThread(ch.Type()) && ch.ParentID() != nil {
+		parent, _ = r.c.Channel(*ch.ParentID())
 	}
 	return Info{
-		ID:      ch.ID,
-		Name:    ch.Name,
-		NSFW:    ch.NSFW || (parent != nil && parent.NSFW),
-		GuildID: ch.GuildID,
-		Text:    ch.Type == discordgo.ChannelTypeGuildText,
+		ID:      id,
+		Name:    ch.Name(),
+		NSFW:    nsfw(ch) || nsfw(parent),
+		GuildID: ch.GuildID().String(),
+		Text:    ch.Type() == discord.ChannelTypeGuildText,
 		Private: Hidden(ch, parent),
 	}, true
+}
+
+// nsfw is ch's own flag. Threads carry none: theirs is the parent's.
+func nsfw(ch discord.GuildChannel) bool {
+	m, ok := ch.(discord.GuildMessageChannel)
+	return ok && m.NSFW()
 }
 
 // Counter reports how much traffic a channel has seen, busiest first.

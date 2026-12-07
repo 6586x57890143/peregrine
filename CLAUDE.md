@@ -7,7 +7,7 @@ Guidance for Claude Code working in this repository.
 **Start here after a context reset: [`HANDOFF.md`](./HANDOFF.md)** (branches, last milestone, what
 is deliberately not done). Update it at the end of a milestone.
 
-`peregrine` is a Markov-chain Discord engagement bot (Go 1.25, `discordgo` v0.29, `bbolt` v1.5)
+`peregrine` is a Markov-chain Discord engagement bot (Go 1.27, `disgo` v0.20, `bbolt` v1.5)
 that learns from channel messages and replies in the server's own voice. Design doc:
 [`SPEC.md`](./SPEC.md); read §4 (safety) and §5 (generation) before any non-trivial change.
 "Finding N" and milestone numbers ("M24") below and in code comments refer to the findings
@@ -24,7 +24,7 @@ is stale.
 ```sh
 go build ./...
 go vet ./...
-golangci-lint run                             # CI pins v2.12.2
+golangci-lint run                             # CI pins v2.14.0
 go test ./... -cover
 go test ./... -race -cover -covermode=atomic  # CI exactly; needs cgo + gcc, so CI-only on stock Windows
 go test ./internal/markov/ -run TestGenerateGolden -v  # print golden samples and READ them
@@ -85,12 +85,15 @@ go run ./cmd/bot -tuning-report ./tuning                         # reads JSONL o
 - `cmd/bot` owns the process; `internal/core` owns the mechanisms and imports no feature package.
   Registration happens only in `cmd/bot`'s `registerServices`. Order there is behaviour: `Init` in
   registration order, `Shutdown` in reverse; `chat` is registered last.
-- Startup: open corpus, build session, `InitAll`, arm `WatchReady`, `session.Open()`, wait for
-  READY, start dispatcher, `StartAll`. `WatchReady` must be armed **before** `Open`, and gateway
-  handlers register in `Init`, not `Start`, because discordgo dispatches inside `Open`. `Open`
-  returning nil only means identify was sent; `WatchReady` turns a rejected identify (4014,
-  missing privileged intent) into a startup error.
-- Shutdown: `session.Close()`, `dispatcher.Shutdown()`, `registry.ShutdownAll()`, then
+- Startup: open corpus, build client (`core.NewClient`), `SyncApplication`, `InitAll`,
+  `core.OpenGateway`, start dispatcher, `StartAll`. Gateway handlers register in `Init`, not
+  `Start`, because disgo dispatches inside `OpenGateway`. `core.OpenGateway` returns at READY,
+  bounds the wait (45 s; disgo alone retries forever) and names a 4014 (missing Message Content
+  intent) as a startup error.
+- disgo dispatches every event **synchronously on the gateway goroutine**. A listener does the
+  cheapest rejection and `Submit`s; anything slower stalls the connection.
+- Shutdown: `client.Gateway.Close()` (never `client.Close()`: it closes REST, whose rate limiter
+  locks every bucket for good while the drain still sends), `dispatcher.Shutdown()`, `registry.ShutdownAll()`, then
   `store.Close()` via defer, strictly last. One 8 s budget covers the middle two (under Docker's
   10 s).
 - No `os.Exit`/`log.Fatal` outside `main`: it skips defers and leaves the bbolt flock held.
@@ -200,26 +203,29 @@ Assume users try to make the bot say gross or illegal things; the operator wears
   in `attested`; prompt-derived seeds exempt. A young corpus is nearly mute: that is the gate
   working.
 - Authorization is one function, `games.Service.Authorized` (bootstrap admin env var, or guild
-  Administrator from the payload/state cache). It fails closed. Never inline a second check: the
+  Administrator from the interaction payload or the client cache). It fails closed. Never inline a second check: the
   empty case fails open.
 
 ### Outbound Discord: `internal/discordguard`
 
 - Every outbound call goes through the guard. `TestNothingBypassesTheGuard` scans the module for
-  session methods that speak; when the guard grows a method, add it to that list **before** writing
-  the handler.
+  disgo client and event methods that speak; when the guard grows a method, add it to that list
+  **before** writing the handler. `TestTheBypassScanFindsAPlantedCall` keeps the scan honest.
 - `allowedMentions()` sets `Parse`, `Roles`, `Users` to empty slices and `RepliedUser` false.
   Never rely on the zero value (`"parse":null`). Test asserts marshalled JSON.
-- Sends, edits, embeds (`CheckEmit` walks every text field), interaction responses (ephemeral
-  exempts nothing), `UpdateEmbed`, `EditEmbed`, `RespondModal` and reactions are content- and
+- Sends, edits, embeds (`CheckEmit` walks every text field), Components V2 cards (`SendCard`,
+  `EditCard`, `EditCardAt`, `RespondCard`, `UpdateCard`; every text display is gated), interaction
+  responses (ephemeral exempts nothing), `UpdateEmbed`, `EditEmbed`, `RespondModal` and reactions are content- and
   pause-gated and honour `PEREGRINE_IGNORE_CHANNELS`. Deletes, `Unreact` and `RegisterCommands`
   (bulk overwrite) are not. `Presence` is content-gated, not pause-gated. Button labels are repo
   text and not gated.
 - `EditEmbed` always sends the components pointer (nil is omitted and leaves dead buttons).
 - Errors are logged, never discarded: failed send/edit/response at Error, failed delete/reaction
   at Info.
-- `MessageComponentData`/`ApplicationCommandData` type-assert: always read via comma-ok helpers
-  (`games.componentID`, `subcommand()`).
+- Interactions are read once, at the edge, into the plain `discordguard.Interaction`
+  (`FromDiscord`); features and their tests never touch disgo's interaction types. `FromDiscord`
+  reads data comma-ok and takes a mentionable's kind from Discord's resolved data, never a guess.
+  `SendReply` takes the replied-to message ID; the guard builds the reference.
 - Names render as plain text in embeds, never `<@id>`.
 - Not ported from merlin's guard: per-guild pause, dry-run, write governor, audit journal.
   Peregrine's dangerous operation is speaking.
@@ -227,7 +233,7 @@ Assume users try to make the bot say gross or illegal things; the operator wears
 ### Plugins and shared packages
 
 Shared, stateless: `names` (who a message is about), `learn` (the only way into the corpus),
-`generate` (prompt to sentence plus per-channel memory, no emit gate), `channels` (state cache,
+`generate` (prompt to sentence plus per-channel memory, no emit gate), `channels` (client cache,
 never REST), `activity` (traffic). Features: `internal/plugins/{chat,aggro,images,games,autopost,
 health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
 
@@ -241,11 +247,12 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
 - **Names**: `names.Spellings` (nickname, `GlobalName`, username; display-first order is
   load-bearing), `names.Primary` for one value. `names.Substitute` replaces mention markup in
   prompt and corpus, before the gate. `Learner.Message` merges the author into associations itself;
-  never at a caller (finding 33). `names.Display` resolves state cache, then
-  `names.NewCachedSession` (bounded, TTL), then `User`, then raw ID. Any long walk or per-mention
+  never at a caller (finding 33). `names.Display` resolves through `names.NewCachedSession`
+  (bounded, TTL; with no GuildMembers intent it is also the member cache, fed by `Note` from
+  every message and interaction), then `GetUser`, then raw ID. Any long walk or per-mention
   lookup must use the cached session.
 - **Activity**: `internal/activity` is the one source of channel busyness and recent users, from
-  gateway traffic plus state cache. Never page Discord REST for it. Keeps timestamps so each caller
+  gateway traffic plus the client cache. Never page Discord REST for it. Keeps timestamps so each caller
   brings its window; per-channel ring caps counts (`activity.PerChannelHistory`, and the word-game
   threshold is capped below it). `Note` is called after the learn gate. Cold start means no aggro
   target and no busiest channel, by design.
@@ -325,7 +332,7 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
 
 ## Generation (`internal/markov`, `SPEC.md` §5)
 
-- `internal/markov` imports neither bbolt nor discordgo; it declares `Corpus`, satisfied by
+- `internal/markov` imports neither bbolt nor disgo; it declares `Corpus`, satisfied by
   `*storage.Reader` (assertion in external test package). A `Generator` must not outlive its
   transaction: no package-level generator.
 - Scoring is `log P` plus bounded additive logits. Every term summing evidence is `tanh`-squashed

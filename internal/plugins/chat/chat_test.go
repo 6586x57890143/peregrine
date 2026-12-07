@@ -16,7 +16,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	sf "github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/channels"
 	"github.com/6586x57890143/peregrine/internal/corpus"
@@ -30,9 +31,17 @@ import (
 	"github.com/6586x57890143/peregrine/internal/storage"
 )
 
-func snowflake(n int) string {
+func flake(n int) string {
 	return strconv.FormatUint((uint64(n)<<22)|1, 10)
 }
+
+func id(n int) sf.ID { return sf.MustParse(flake(n)) }
+
+// The channels fixture messages are said in: c1 is public, staff is private.
+const (
+	c1    = "222"
+	staff = "223"
+)
 
 // ---------------------------------------------------------------- fakes
 
@@ -44,11 +53,11 @@ type fakeGuard struct {
 	replies []string
 }
 
-func (g *fakeGuard) SendReply(_, content string, _ *discordgo.MessageReference) (*discordgo.Message, bool) {
+func (g *fakeGuard) SendReply(_, content, _ string) (*discord.Message, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.replies = append(g.replies, content)
-	return &discordgo.Message{ID: snowflake(990000 + len(g.replies))}, true
+	return &discord.Message{ID: id(990000 + len(g.replies))}, true
 }
 
 func (g *fakeGuard) sent() []string {
@@ -148,7 +157,7 @@ func fixture(t *testing.T) (*Service, *storage.Store, *fakeGuard, *fakeGames, *f
 	corpora := dbtest.Set(t)
 	store := dbtest.Guild(t, corpora, testGuild)
 	learner := learn.New(gate, learn.Options{MaxNGram: 3, MaxHistory: 1000, CooccurrenceWindow: 5})
-	learner.SetBotID(snowflake(1))
+	learner.SetBotID(flake(1))
 
 	guard := &fakeGuard{}
 	games := &fakeGames{}
@@ -156,7 +165,6 @@ func fixture(t *testing.T) (*Service, *storage.Store, *fakeGuard, *fakeGames, *f
 	imgs := &fakeImages{}
 
 	s := New(Deps{
-		Session:  nil, // no gateway: every step under test must work without one
 		Corpora:  corpora,
 		Gate:     gate,
 		Guard:    guard,
@@ -167,10 +175,10 @@ func fixture(t *testing.T) (*Service, *storage.Store, *fakeGuard, *fakeGames, *f
 		Aggro:    &fakeAggro{},
 		Images:   imgs,
 		Games:    games,
-		Channels: rooms{"c1": {ID: "c1", GuildID: testGuild, Text: true}, "staff": {ID: "staff", GuildID: testGuild, Text: true, Private: true}},
+		Channels: rooms{c1: {ID: c1, GuildID: testGuild, Text: true}, staff: {ID: staff, GuildID: testGuild, Text: true, Private: true}},
 		Options:  chatOptions(),
 	})
-	s.botID = snowflake(1)
+	s.botID = flake(1)
 	return s, store, guard, games, act, imgs
 }
 
@@ -192,16 +200,12 @@ func chatOptions() Options {
 const testGuild = "111"
 
 func message(content string) *reaction {
-	return &reaction{
-		m: &discordgo.MessageCreate{Message: &discordgo.Message{
-			ID:        snowflake(4242),
-			GuildID:   testGuild,
-			ChannelID: "c1",
-			Content:   content,
-			Author:    &discordgo.User{ID: snowflake(77), Username: "someone"},
-		}},
-		flags: map[string]bool{},
-	}
+	return newReaction(discord.Message{
+		ID:        id(4242),
+		ChannelID: sf.MustParse(c1),
+		Content:   content,
+		Author:    discord.User{ID: id(77), Username: "someone"},
+	}, sf.MustParse(testGuild))
 }
 
 // ---------------------------------------------------------------- finding 9
@@ -310,15 +314,15 @@ func TestSelfLearnUsesTheReplysOwnMessageID(t *testing.T) {
 
 	const userText = "userphrase alpha bravo charlie"
 	const replyText = "replyphrase delta echo foxtrot"
-	who := names.User{Name: "u", UserID: snowflake(9), Username: "u"}
+	who := names.User{Name: "u", UserID: flake(9), Username: "u"}
 
 	if err := store.Update(func(w *storage.Writer) error {
-		return learner.Message(w, userText, snowflake(900), who, nil)
+		return learner.Message(w, userText, flake(900), who, nil)
 	}); err != nil {
 		t.Fatalf("learn the user's message: %v", err)
 	}
 	if err := store.Update(func(w *storage.Writer) error {
-		return learner.Message(w, replyText, snowflake(901), who, nil)
+		return learner.Message(w, replyText, flake(901), who, nil)
 	}); err != nil {
 		t.Fatalf("learn the reply: %v", err)
 	}
@@ -339,7 +343,7 @@ func TestSharedMessageIDLosesOneMessage(t *testing.T) {
 	learner := learn.New(gate, learn.Options{MaxNGram: 3, MaxHistory: 1000, CooccurrenceWindow: 5})
 
 	const shared = "1500000000000000001"
-	who := names.User{Name: "u", UserID: snowflake(9), Username: "u"}
+	who := names.User{Name: "u", UserID: flake(9), Username: "u"}
 
 	if err := store.Update(func(w *storage.Writer) error {
 		return learner.Message(w, "userphrase alpha bravo", shared, who, nil)
@@ -614,7 +618,7 @@ func TestTheLearnStepRecordsTheAuthorAndTheirMessage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := stats[snowflake(77)]; !ok {
+	if _, ok := stats[flake(77)]; !ok {
 		t.Error("the author's weekly count was not recorded, so the chat leaderboard is blind")
 	}
 }
@@ -794,14 +798,11 @@ func TestOrdinaryChatDoesNotTriggerAReply(t *testing.T) {
 
 // replyTo builds a message that replies to another, the way the gateway delivers one:
 // MessageReference plus the referenced message inline.
-func replyTo(content string, ref *discordgo.Message) *discordgo.MessageCreate {
-	m := message(content).m
-	m.MessageReference = &discordgo.MessageReference{
-		MessageID: ref.ID,
-		ChannelID: m.ChannelID,
-	}
-	m.ReferencedMessage = ref
-	return m
+func replyTo(content string, ref *discord.Message) *reaction {
+	r := message(content)
+	r.m.MessageReference = &discord.MessageReference{MessageID: &ref.ID, ChannelID: &r.m.ChannelID}
+	r.m.ReferencedMessage = ref
+	return r
 }
 
 // TestTheReferencedMessageSteersButIsNotThePrompt is the pin for the one rule context obeys.
@@ -815,10 +816,10 @@ func TestTheReferencedMessageSteersButIsNotThePrompt(t *testing.T) {
 	speaker := &fakeSpeaker{reply: "sure"}
 	s.speaker = speaker
 
-	ref := &discordgo.Message{
-		ID:      snowflake(50),
+	ref := &discord.Message{
+		ID:      id(50),
 		Content: "greg is coping about the queue",
-		Author:  &discordgo.User{ID: snowflake(9), Username: "carol"},
+		Author:  discord.User{ID: id(9), Username: "carol"},
 	}
 	m := replyTo("<@"+s.botID+"> what do you think", ref)
 
@@ -849,10 +850,10 @@ func TestTheBotsOwnMessageIsNotContext(t *testing.T) {
 	speaker := &fakeSpeaker{reply: "sure"}
 	s.speaker = speaker
 
-	ref := &discordgo.Message{
-		ID:      snowflake(60),
+	ref := &discord.Message{
+		ID:      id(60),
 		Content: "the bird is loose again",
-		Author:  &discordgo.User{ID: s.botID, Username: "peregrine"},
+		Author:  discord.User{ID: sf.MustParse(s.botID), Username: "peregrine"},
 	}
 	s.handle(replyTo("<@"+s.botID+"> ok", ref))
 
@@ -874,16 +875,17 @@ func TestAForwardIsNotAReply(t *testing.T) {
 	speaker := &fakeSpeaker{reply: "sure"}
 	s.speaker = speaker
 
-	m := message("<@" + s.botID + "> look at this").m
-	m.MessageReference = &discordgo.MessageReference{
-		Type:      discordgo.MessageReferenceTypeForward,
-		MessageID: snowflake(69),
-		ChannelID: m.ChannelID,
+	m := message("<@" + s.botID + "> look at this")
+	fwd := id(69)
+	m.m.MessageReference = &discord.MessageReference{
+		Type:      discord.MessageReferenceTypeForward,
+		MessageID: &fwd,
+		ChannelID: &m.m.ChannelID,
 	}
-	m.ReferencedMessage = &discordgo.Message{
-		ID:      snowflake(69),
+	m.m.ReferencedMessage = &discord.Message{
+		ID:      id(69),
 		Content: "something forwarded",
-		Author:  &discordgo.User{ID: snowflake(8), Username: "dave"},
+		Author:  discord.User{ID: id(8), Username: "dave"},
 	}
 
 	s.handle(m)
@@ -905,14 +907,14 @@ func TestTheBotHearsItself(t *testing.T) {
 	s, _, guard, _, _, _ := fixture(t)
 	s.speaker = &fakeSpeaker{reply: "absolutely cooked honestly"}
 
-	m := message("<@" + s.botID + "> hello").m
+	m := message("<@" + s.botID + "> hello")
 	s.handle(m)
 
 	if len(guard.replies) == 0 {
 		t.Fatal("nothing was posted, so there is no reply to remember")
 	}
 
-	w := s.memories.For(m.ChannelID).Weights()
+	w := s.memories.For(m.channelID).Weights()
 	if w["cooked"] == 0 {
 		t.Errorf("the bot's own reply is absent from conversation memory: %v", w)
 	}
@@ -926,14 +928,14 @@ func TestTheBotHearsItself(t *testing.T) {
 func TestMemoryStoresNamesRatherThanMentionMarkup(t *testing.T) {
 	s, _, _, _, _, _ := fixture(t)
 
-	m := message("hello <@" + snowflake(7) + "> how are you").m
+	m := message("hello <@" + flake(7) + "> how are you")
 	// Resolvable, because Substitute deliberately leaves an ID it does not know exactly as it
 	// was: an unresolved mention is still a word in the middle of a sentence, and dropping it
 	// would cost the structure around it.
-	m.Mentions = []*discordgo.User{{ID: snowflake(7), Username: "greg", GlobalName: "greg"}}
+	m.m.Mentions = []discord.User{{ID: id(7), Username: "greg", GlobalName: new("greg")}}
 	s.handle(m)
 
-	for token := range s.memories.For(m.ChannelID).Weights() {
+	for token := range s.memories.For(m.channelID).Weights() {
 		if strings.HasPrefix(token, "<@") {
 			t.Errorf("conversation memory stored raw mention markup: %q", token)
 		}
@@ -949,9 +951,9 @@ func (r rooms) Channel(id string) (channels.Info, bool) { i, ok := r[id]; return
 // of the bot in a channel everyone reads; so would an unknown channel's, so it fails closed.
 func TestAPrivateChannelIsNotLearned(t *testing.T) {
 	s, store, _, _, _, _ := fixture(t)
-	for _, ch := range []string{"staff", "unknown"} {
+	for _, ch := range []string{staff, "224"} {
 		r := message("the staff are planning the purge tonight")
-		r.m.ChannelID = ch
+		r.channelID = ch
 		r.flags["TEXT"] = true
 		r.mentioned, r.mentionedSet = nil, true
 		s.stepLearn(r)
@@ -962,5 +964,30 @@ func TestAPrivateChannelIsNotLearned(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("learned %d messages from channels the server can't read", n)
+	}
+}
+
+// A guild message's member comes without its user or guild. The reactor fills both, so the
+// names and permission code read a whole member, and the requester carries its roles.
+func TestAMessagesMemberIsMadeWhole(t *testing.T) {
+	r := newReaction(discord.Message{
+		ID:        id(1),
+		ChannelID: sf.MustParse(c1),
+		Author:    discord.User{ID: id(77), Username: "someone"},
+		Member:    &discord.Member{Nick: new("nick"), RoleIDs: []sf.ID{id(5)}},
+	}, sf.MustParse(testGuild))
+	if r.m.Member.User.ID != id(77) || r.m.Member.GuildID.String() != testGuild {
+		t.Fatalf("member %+v", r.m.Member)
+	}
+	if r.guildID != testGuild || r.channelID != c1 || r.authorID != flake(77) {
+		t.Errorf("ids %q %q %q", r.guildID, r.channelID, r.authorID)
+	}
+	s, _, _, _, _, _ := fixture(t)
+	who := s.requester(r)
+	if who.UserID != flake(77) || len(who.Roles) != 1 || who.Roles[0] != flake(5) {
+		t.Errorf("requester %+v", who)
+	}
+	if who.Permissions != 0 {
+		t.Error("permissions granted with no cache to compute them from; that must fail closed")
 	}
 }

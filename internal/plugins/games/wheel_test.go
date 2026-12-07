@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/activity"
 	"github.com/6586x57890143/peregrine/internal/core"
@@ -85,17 +86,15 @@ func wheelFixture(t *testing.T, wopts wheel.Options, puzzles ...string) *wheelRi
 	return &wheelRig{t: t, s: s, guard: guard, counter: counter}
 }
 
-func member(userID string) *discordgo.Member {
-	return &discordgo.Member{User: &discordgo.User{ID: userID, Username: "user" + userID}}
-}
-
-func wheelCommand(userID, name string) *discordgo.Interaction {
-	return &discordgo.Interaction{
-		Type:      discordgo.InteractionApplicationCommand,
+func wheelCommand(userID, name string) *discordguard.Interaction {
+	u := user(userID)
+	return &discordguard.Interaction{
+		Type:      discord.InteractionTypeApplicationCommand,
 		ChannelID: "c1",
 		GuildID:   testGuild,
-		Member:    member(userID),
-		Data:      discordgo.ApplicationCommandInteractionData{Name: name},
+		User:      u,
+		Member:    &discord.Member{User: u},
+		Command:   name,
 	}
 }
 
@@ -116,30 +115,30 @@ func (r *wheelRig) press(userID, action string) {
 }
 
 func (r *wheelRig) pressID(userID, customID, messageID string) {
-	r.s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type:      discordgo.InteractionMessageComponent,
+	u := user(userID)
+	r.s.route(&discordguard.Interaction{
+		Type:      discord.InteractionTypeComponent,
 		ChannelID: "c1",
 		GuildID:   testGuild,
-		Member:    member(userID),
-		Message:   &discordgo.Message{ID: messageID},
-		Data:      discordgo.MessageComponentInteractionData{CustomID: customID},
-	}})
+		User:      u,
+		Member:    &discord.Member{User: u},
+		MessageID: messageID,
+		CustomID:  customID,
+	})
 }
 
-// submit sends a form answer, shaped the way discordgo decodes one: pointer rows and inputs.
+// submit sends a form answer.
 func (r *wheelRig) submit(userID, customID, text string) {
-	r.s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type:      discordgo.InteractionModalSubmit,
+	u := user(userID)
+	r.s.route(&discordguard.Interaction{
+		Type:      discord.InteractionTypeModalSubmit,
 		ChannelID: "c1",
 		GuildID:   testGuild,
-		Member:    member(userID),
-		Data: discordgo.ModalSubmitInteractionData{
-			CustomID: customID,
-			Components: []discordgo.MessageComponent{&discordgo.ActionsRow{
-				Components: []discordgo.MessageComponent{&discordgo.TextInput{CustomID: wheelInputID, Value: text}},
-			}},
-		},
-	}})
+		User:      u,
+		Member:    &discord.Member{User: u},
+		CustomID:  customID,
+		Fields:    map[string]string{wheelInputID: text},
+	})
 }
 
 // typed presses a button that opens a form, then submits the form it opened.
@@ -430,13 +429,13 @@ func TestWheelComponentsDoNotReachTheBoardHandler(t *testing.T) {
 
 func TestWheelIsNotRegisteredWhenDisabledOrUnavailable(t *testing.T) {
 	// Top-level commands and /game's subcommands, so the wheel is found wherever it lives.
-	has := func(defs []*discordgo.ApplicationCommand, name string) bool {
-		for _, d := range defs {
+	has := func(defs []discord.ApplicationCommandCreate, name string) bool {
+		for _, d := range slashes(t, defs) {
 			if d.Name == name && d.Name != commandName {
 				return true
 			}
 			for _, o := range d.Options {
-				if d.Name == commandName && o.Name == name {
+				if d.Name == commandName && o.OptionName() == name {
 					return true
 				}
 			}
@@ -464,7 +463,7 @@ func TestWheelIsNotRegisteredWhenDisabledOrUnavailable(t *testing.T) {
 func TestWheelRefusesADMAndADisallowedChannel(t *testing.T) {
 	r := wheelFixture(t, wheel.Options{})
 	dm := wheelCommand(alice, wheelCommandName)
-	dm.GuildID, dm.Member, dm.User = "", nil, &discordgo.User{ID: alice}
+	dm.GuildID, dm.Member, dm.User = "", nil, user(alice)
 	r.s.handleWheel(dm)
 	if got := r.lastResponse(); !got.ephemeral || !strings.Contains(got.content, "server channel") {
 		t.Fatalf("DM: %+v", got)
@@ -491,33 +490,16 @@ func TestASecondWheelInTheChannelGetsAJumpLink(t *testing.T) {
 	}
 }
 
-// discordgo's own accessor type-asserts and panics when the interaction type and its data
-// disagree, which are two independent fields off the wire.
-func TestAMalformedModalPayloadIsIgnoredNotPanicked(t *testing.T) {
+// Another application's form and a form the wheel never opens are ignored. A payload whose type
+// and data disagree is discordguard.FromDiscord's to survive, and is tested there.
+func TestAForeignModalIsIgnored(t *testing.T) {
 	r := wheelFixture(t, wheel.Options{})
-	r.s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: &discordgo.Interaction{
-		Type:      discordgo.InteractionModalSubmit,
-		ChannelID: "c1",
-		GuildID:   testGuild,
-		Member:    member(alice),
-		Data:      discordgo.MessageComponentInteractionData{CustomID: "wof:solve:1"},
-	}})
 	r.submit(alice, "lb:local:1", "x")
 	r.submit(alice, wheelID(actSpin, 1), "x") // a form the wheel never opens
 	if len(r.guard.responded()) != 0 {
 		t.Fatalf("a malformed or foreign form was answered: %v", r.guard.responded())
 	}
 
-	// Value-typed components, as a hand-built payload has them, read the same as pointers.
-	id, text := modalText(&discordgo.Interaction{Data: discordgo.ModalSubmitInteractionData{
-		CustomID: "wof:cons:2",
-		Components: []discordgo.MessageComponent{discordgo.ActionsRow{
-			Components: []discordgo.MessageComponent{discordgo.TextInput{CustomID: wheelInputID, Value: "l"}},
-		}},
-	}})
-	if id != "wof:cons:2" || text != "l" {
-		t.Fatalf("modalText = %q %q", id, text)
-	}
 }
 
 func TestAWheelIDRoundTripsAndRejectsForeignShapes(t *testing.T) {
@@ -569,13 +551,8 @@ func TestTheWalletIsAPlainJSONMap(t *testing.T) {
 func TestGameWheelOpensALobby(t *testing.T) {
 	r := wheelFixture(t, wheel.Options{})
 	i := wheelCommand(alice, commandName)
-	i.Data = discordgo.ApplicationCommandInteractionData{
-		Name: commandName,
-		Options: []*discordgo.ApplicationCommandInteractionDataOption{{
-			Name: wheelCommandName, Type: discordgo.ApplicationCommandOptionSubCommand,
-		}},
-	}
-	r.s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: i})
+	i.Sub = wheelCommandName
+	r.s.route(i)
 	if _, ok := r.s.wheels.Snapshot("c1"); !ok {
 		t.Fatalf("/game wheel opened no lobby: %v", r.guard.responded())
 	}

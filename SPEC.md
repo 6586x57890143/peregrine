@@ -1,6 +1,6 @@
 # peregrine: design
 
-A Markov-chain Discord bot in Go, built on `discordgo` v0.29 and `bbolt` v1.5. It learns from
+A Markov-chain Discord bot in Go, built on `disgo` v0.20 and `bbolt` v1.5. It learns from
 channel messages and replies in the server's own voice. It runs in a meme-heavy, high-traffic
 community and its purpose is engagement, fun and chaos, which makes its quality criterion unusual
 and is the thing most likely to be misread by someone reading the code cold. See §1 and §5.
@@ -47,8 +47,8 @@ internal/dbtest/         a real corpus in t.TempDir()
 internal/text/           tokenizer, sentence cleanup, interner
 internal/filter/         spam and character-class filters
 internal/safety/         normalizer, blocklist, CheckLearn and CheckEmit
-internal/markov/         the engine. Imports neither bbolt nor discordgo
-internal/core/           Service registry, Dispatcher, RunLoop, WatchReady, install sync
+internal/markov/         the engine. Imports neither bbolt nor disgo
+internal/core/           Service registry, Dispatcher, RunLoop, OpenGateway, install sync
 internal/discordguard/   the outbound chokepoint
 internal/maintenance/    -clean-db, -compact, -purge-author
 internal/ingest/         guild and channel history walk, per-channel cursors
@@ -383,20 +383,19 @@ These are the product.
 ## 7. Lifecycle
 
 `core.Dispatcher` owns a bounded worker pool. The gateway handler rejects bots and enqueues without
-blocking: discordgo dispatches each event on its own goroutine, so blocking would grow goroutines
-without bound, and dropping with a counter is the honest semantics for best-effort chat. Drops
+blocking: disgo dispatches each event synchronously on the gateway goroutine, so blocking would
+stall the connection, and dropping with a counter is the honest semantics for best-effort chat. Drops
 surface in the health report and the status line. **The queue is never closed**, so an in-flight
 enqueue cannot panic; shutdown sets a flag, drains to a deadline, cancels the workers and waits.
 
 `core.RunLoop` runs background work: panic-isolated, context-bound, with `Immediate` for the loops
 wanted at startup. There is no shared `*rand.Rand`; `math/rand/v2`'s top-level functions are safe.
 
-Startup: open the corpus, build the session, sync the application (`core.SyncApplication`: install
-permissions and the Message Content intent), `InitAll`, arm `WatchReady`, `Open`, wait for READY,
-start the dispatcher, `StartAll`. `WatchReady` is armed before `Open` because discordgo dispatches
-inside `Open`, and gateway handlers register in `Init` for the same reason. `Open` returning nil
-only means identify was sent; waiting for READY turns a rejected identify (4014) into a startup
-error.
+Startup: open the corpus, build the client, sync the application (`core.SyncApplication`: install
+permissions and the Message Content intent), `InitAll`, `core.OpenGateway`,
+start the dispatcher, `StartAll`. Gateway handlers register in `Init` because disgo dispatches
+inside `OpenGateway`. It returns at READY; `core.OpenGateway` bounds the wait, which disgo alone
+retries forever, and turns a rejected identify (4014) into a startup error that names the intent.
 
 Shutdown:
 

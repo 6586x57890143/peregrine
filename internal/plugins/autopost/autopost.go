@@ -31,7 +31,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/channels"
 	"github.com/6586x57890143/peregrine/internal/core"
@@ -46,7 +46,7 @@ import (
 // exit and this poster called a different send. An unprompted post is the output with the
 // least human context around it, so it was the worst one to have been ungated.
 type Guard interface {
-	Send(channelID, content string) (*discordgo.Message, bool)
+	Send(channelID, content string) (*discord.Message, bool)
 }
 
 // Speaker produces a sentence, and says why when it does not. internal/generate's Generator
@@ -239,7 +239,7 @@ func (s *Service) post() {
 	// that the offending content is never written down.
 	if sent, ok := s.guard.Send(channelID, msg); ok {
 		log.Printf("[AUTONOMOUS] Sent message in %s: %s (ID: %s)", channelID, msg, sent.ID)
-		record(sent.ID, msg, true)
+		record(sent.ID.String(), msg, true)
 	} else {
 		record("", "", false)
 	}

@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 
 	"io"
 	"log/slog"
@@ -21,25 +24,32 @@ import (
 	"github.com/6586x57890143/peregrine/internal/wordgame"
 )
 
-func snowflake(n int) string {
+func flake(n int) string {
 	return strconv.FormatUint((uint64(n)<<22)|1, 10)
+}
+
+func id(n int) snowflake.ID { return snowflake.MustParse(flake(n)) }
+
+// user is a guild member's user from a snowflake string, as the handlers read it.
+func user(userID string) discord.User {
+	return discord.User{ID: snowflake.MustParse(userID), Username: "user" + userID}
 }
 
 type fakeGuard struct {
 	mu      sync.Mutex
 	sent    []string
-	embeds  []*discordgo.MessageEmbed
+	embeds  []discord.Embed
 	deletes []string
 	edited  map[string]string
 	refuse  bool
 
 	responses     []response
-	registered    []*discordgo.ApplicationCommand
-	registeredApp string
+	registered    []discord.ApplicationCommandCreate
+	registeredApp snowflake.ID
 
 	// components is the button row that went out with each embed, and updates counts the
 	// component responses: a press must REPLACE the board rather than post a second one.
-	components [][]discordgo.MessageComponent
+	components [][]discord.LayoutComponent
 	updates    int
 
 	// The wheel's half, M35. refuseEmbed and refuseEdit refuse only those calls, so a test can
@@ -53,17 +63,17 @@ type fakeGuard struct {
 
 type cardEdit struct {
 	channelID, messageID string
-	embed                *discordgo.MessageEmbed
-	components           []discordgo.MessageComponent
+	embed                discord.Embed
+	components           []discord.LayoutComponent
 }
 
 type modal struct {
 	customID, title string
-	inputs          []discordgo.TextInput
+	inputs          []discordguard.Input
 }
 
-func (g *fakeGuard) EditEmbed(channelID, messageID string, embed *discordgo.MessageEmbed,
-	components ...discordgo.MessageComponent) bool {
+func (g *fakeGuard) EditEmbed(channelID, messageID string, embed discord.Embed,
+	components ...discord.LayoutComponent) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse || g.refuseEdit {
@@ -73,7 +83,7 @@ func (g *fakeGuard) EditEmbed(channelID, messageID string, embed *discordgo.Mess
 	return true
 }
 
-func (g *fakeGuard) Acknowledge(*discordgo.Interaction) bool {
+func (g *fakeGuard) Acknowledge(*discordguard.Interaction) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse {
@@ -83,7 +93,7 @@ func (g *fakeGuard) Acknowledge(*discordgo.Interaction) bool {
 	return true
 }
 
-func (g *fakeGuard) RespondModal(_ *discordgo.Interaction, customID, title string, inputs ...discordgo.TextInput) bool {
+func (g *fakeGuard) RespondModal(_ *discordguard.Interaction, customID, title string, inputs ...discordguard.Input) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse {
@@ -116,8 +126,8 @@ func (g *fakeGuard) edits() map[string]string {
 	return out
 }
 
-func (g *fakeGuard) SendEmbed(_ string, embed *discordgo.MessageEmbed,
-	components ...discordgo.MessageComponent) (*discordgo.Message, bool) {
+func (g *fakeGuard) SendEmbed(_ string, embed discord.Embed,
+	components ...discord.LayoutComponent) (*discord.Message, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse || g.refuseEmbed {
@@ -131,20 +141,15 @@ func (g *fakeGuard) SendEmbed(_ string, embed *discordgo.MessageEmbed,
 	// distinguished them would have turned a rendering change into a test rewrite and taught
 	// nobody anything.
 	g.sent = append(g.sent, flatten(embed))
-	return &discordgo.Message{ID: snowflake(880000 + len(g.embeds))}, true
+	return &discord.Message{ID: id(880000 + len(g.embeds))}, true
 }
 
 // flatten is every rendering field of an embed, in the spirit of discordguard's embedText:
 // whatever a reader would see.
-func flatten(e *discordgo.MessageEmbed) string {
-	if e == nil {
-		return ""
-	}
+func flatten(e discord.Embed) string {
 	parts := []string{e.Title, e.Description}
 	for _, f := range e.Fields {
-		if f != nil {
-			parts = append(parts, f.Name, f.Value)
-		}
+		parts = append(parts, f.Name, f.Value)
 	}
 	if e.Footer != nil {
 		parts = append(parts, e.Footer.Text)
@@ -152,20 +157,20 @@ func flatten(e *discordgo.MessageEmbed) string {
 	return strings.Join(parts, "\n")
 }
 
-func (g *fakeGuard) posted() []*discordgo.MessageEmbed {
+func (g *fakeGuard) posted() []discord.Embed {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return append([]*discordgo.MessageEmbed(nil), g.embeds...)
+	return append([]discord.Embed(nil), g.embeds...)
 }
 
-func (g *fakeGuard) Send(_, content string) (*discordgo.Message, bool) {
+func (g *fakeGuard) Send(_, content string) (*discord.Message, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse {
 		return nil, false
 	}
 	g.sent = append(g.sent, content)
-	return &discordgo.Message{ID: snowflake(870000 + len(g.sent))}, true
+	return &discord.Message{ID: id(870000 + len(g.sent))}, true
 }
 
 // responded records what the ephemeral half of a slash command said, separately from posts()
@@ -176,7 +181,7 @@ type response struct {
 	ephemeral bool
 }
 
-func (g *fakeGuard) Respond(_ *discordgo.Interaction, content string, ephemeral bool) bool {
+func (g *fakeGuard) Respond(_ *discordguard.Interaction, content string, ephemeral bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse {
@@ -189,8 +194,8 @@ func (g *fakeGuard) Respond(_ *discordgo.Interaction, content string, ephemeral 
 // RespondEmbed and UpdateEmbed are M32's board. Recorded into the same embeds slice as
 // SendEmbed, because every assertion worth making is about the board rather than about which
 // method carried it, and separately as responses so the ephemeral split stays visible.
-func (g *fakeGuard) RespondEmbed(_ *discordgo.Interaction, embed *discordgo.MessageEmbed,
-	ephemeral bool, components ...discordgo.MessageComponent) bool {
+func (g *fakeGuard) RespondEmbed(_ *discordguard.Interaction, embed discord.Embed,
+	ephemeral bool, components ...discord.LayoutComponent) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse {
@@ -202,8 +207,8 @@ func (g *fakeGuard) RespondEmbed(_ *discordgo.Interaction, embed *discordgo.Mess
 	return true
 }
 
-func (g *fakeGuard) UpdateEmbed(_ *discordgo.Interaction, embed *discordgo.MessageEmbed,
-	components ...discordgo.MessageComponent) bool {
+func (g *fakeGuard) UpdateEmbed(_ *discordguard.Interaction, embed discord.Embed,
+	components ...discord.LayoutComponent) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.refuse {
@@ -216,7 +221,7 @@ func (g *fakeGuard) UpdateEmbed(_ *discordgo.Interaction, embed *discordgo.Messa
 }
 
 // lastComponents is the button row under whatever went out most recently.
-func (g *fakeGuard) lastComponents() []discordgo.MessageComponent {
+func (g *fakeGuard) lastComponents() []discord.LayoutComponent {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if len(g.components) == 0 {
@@ -225,7 +230,7 @@ func (g *fakeGuard) lastComponents() []discordgo.MessageComponent {
 	return g.components[len(g.components)-1]
 }
 
-func (g *fakeGuard) RegisterCommands(appID string, commands []*discordgo.ApplicationCommand) bool {
+func (g *fakeGuard) RegisterCommands(appID snowflake.ID, commands []discord.ApplicationCommandCreate) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.registeredApp = appID
@@ -395,7 +400,7 @@ func enabled() Options {
 		LeaderboardTick:     time.Hour,
 		SweepTick:           5 * time.Second,
 		ActiveChannelWindow: time.Hour,
-		AdminUserIDs:        []string{snowflake(1)},
+		AdminUserIDs:        []string{flake(1)},
 
 		// The PRODUCTION default from internal/config, verbatim, so these tests exercise what
 		// actually ships. A zero here would floor every solve at one point and quietly make the
@@ -417,19 +422,19 @@ func TestAuthorizedFailsClosed(t *testing.T) {
 	opts.AdminUserIDs = nil
 	s, _, _, _ := fixture(t, opts)
 
-	for _, id := range []string{"", snowflake(1), "anyone"} {
+	for _, id := range []string{"", flake(1), "anyone"} {
 		if s.Authorized(Requester{UserID: id}) {
 			t.Errorf("Authorized(%q) = true with no admin configured and no Administrator bit; "+
 				"it must fail closed", id)
 		}
 	}
 
-	opts.AdminUserIDs = []string{snowflake(77), snowflake(79)}
+	opts.AdminUserIDs = []string{flake(77), flake(79)}
 	s2, _, _, _ := fixture(t, opts)
-	if !s2.Authorized(Requester{UserID: snowflake(77)}) || !s2.Authorized(Requester{UserID: snowflake(79)}) {
+	if !s2.Authorized(Requester{UserID: flake(77)}) || !s2.Authorized(Requester{UserID: flake(79)}) {
 		t.Error("a configured admin was refused")
 	}
-	if s2.Authorized(Requester{UserID: snowflake(78)}) {
+	if s2.Authorized(Requester{UserID: flake(78)}) {
 		t.Error("a non-admin was authorized")
 	}
 	if s2.Authorized(Requester{}) {
@@ -449,7 +454,7 @@ func TestAdministratorsMayStartGames(t *testing.T) {
 	opts.AdminUserIDs = nil // nobody is the bootstrap admin
 	s, _, _, _ := fixture(t, opts)
 
-	admin := Requester{UserID: snowflake(500), Permissions: discordgo.PermissionAdministrator}
+	admin := Requester{UserID: flake(500), Permissions: int64(discord.PermissionAdministrator)}
 	if !s.Authorized(admin) {
 		t.Error("a guild administrator was refused with no bootstrap admin set; the whole point " +
 			"of the widening is that the server's own answer counts")
@@ -458,7 +463,7 @@ func TestAdministratorsMayStartGames(t *testing.T) {
 	// A permission that is not Administrator is not authorization. Manage Messages is the one
 	// worth pinning, because the bot asks for it itself and a bitwise test written with & on the
 	// wrong constant would let every moderator through.
-	mod := Requester{UserID: snowflake(501), Permissions: discordgo.PermissionManageMessages}
+	mod := Requester{UserID: flake(501), Permissions: int64(discord.PermissionManageMessages)}
 	if s.Authorized(mod) {
 		t.Error("Manage Messages authorized an operator command; only Administrator does")
 	}
@@ -472,7 +477,7 @@ func admin(id string) Requester { return Requester{UserID: id} }
 func TestWordgameOnRequestNeedsAuthorization(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 
-	if consumed := s.Command("!wordgame", "", testGuild, "c1", Requester{UserID: snowflake(999)}); !consumed {
+	if consumed := s.Command("!wordgame", "", testGuild, "c1", Requester{UserID: flake(999)}); !consumed {
 		t.Error("an unauthorized !wordgame was not consumed; it is still a command rather than " +
 			"something to reply to")
 	}
@@ -480,7 +485,7 @@ func TestWordgameOnRequestNeedsAuthorization(t *testing.T) {
 		t.Errorf("an unauthorized !wordgame started a game: %v", posts)
 	}
 
-	if consumed := s.Command("!wordgame", "", testGuild, "c1", admin(snowflake(1))); !consumed {
+	if consumed := s.Command("!wordgame", "", testGuild, "c1", admin(flake(1))); !consumed {
 		t.Error("an authorized !wordgame was not consumed")
 	}
 	onePuzzle(t, guard)
@@ -496,7 +501,7 @@ func TestGamesRunOnlyInAllowedChannels(t *testing.T) {
 	opts.AllowChannels = []string{"c1"}
 	s, guard, _, _ := fixture(t, opts)
 
-	if consumed := s.Command("!wordgame", "", testGuild, "c2", admin(snowflake(1))); !consumed {
+	if consumed := s.Command("!wordgame", "", testGuild, "c2", admin(flake(1))); !consumed {
 		t.Error("!wordgame in a disallowed channel was not consumed; it is still a command")
 	}
 	if got := guard.puzzles(); len(got) != 0 {
@@ -506,7 +511,7 @@ func TestGamesRunOnlyInAllowedChannels(t *testing.T) {
 		t.Errorf("the refusal said nothing: %v", guard.posts())
 	}
 
-	s.Command("!wordgame", "", testGuild, "c1", admin(snowflake(1)))
+	s.Command("!wordgame", "", testGuild, "c1", admin(flake(1)))
 	onePuzzle(t, guard)
 }
 
@@ -542,10 +547,10 @@ func TestAWinAnnouncesDeletesAndScores(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	manager.Announced("c1", snowflake(500))
+	manager.Announced("c1", flake(500))
 
 	const guessID = "1600000000000000001"
-	if !s.Guess(testGuild, "c1", guessID, g.Word, snowflake(42), "winner") {
+	if !s.Guess(testGuild, "c1", guessID, g.Word, flake(42), "winner") {
 		t.Fatal("a correct guess was not recognized as a win")
 	}
 
@@ -568,7 +573,7 @@ func TestAWrongGuessIsNotAWin(t *testing.T) {
 	if _, err := manager.Start("c1"); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if s.Guess(testGuild, "c1", snowflake(501), "definitelynottheword", snowflake(42), "player") {
+	if s.Guess(testGuild, "c1", flake(501), "definitelynottheword", flake(42), "player") {
 		t.Error("a wrong guess was treated as a win")
 	}
 	if deleted := guard.deleted(); len(deleted) != 0 {
@@ -587,7 +592,7 @@ func TestGuessesAreIgnoredWithTheFeatureOff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if s.Guess(testGuild, "c1", snowflake(502), g.Word, snowflake(42), "player") {
+	if s.Guess(testGuild, "c1", flake(502), g.Word, flake(42), "player") {
 		t.Error("a guess was processed with word games disabled")
 	}
 }
@@ -601,7 +606,7 @@ func TestTheSweepEndsExpiredGames(t *testing.T) {
 	if _, err := manager.Start("c1"); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	manager.Announced("c1", snowflake(503))
+	manager.Announced("c1", flake(503))
 	s.sweep()
 	if posts := guard.posts(); len(posts) != 0 {
 		t.Errorf("the sweep ended a game before its timeout: %v", posts)
@@ -615,7 +620,7 @@ func TestTheSweepEndsExpiredGames(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	manager.Announced("c1", snowflake(504))
+	manager.Announced("c1", flake(504))
 	time.Sleep(25 * time.Millisecond)
 	s.sweep()
 
@@ -639,7 +644,7 @@ func TestTheSweepEndsExpiredGames(t *testing.T) {
 func TestTheWeeklyResetCatchesUp(t *testing.T) {
 	s, _, _, _ := fixture(t, enabled())
 
-	s.board(testGuild).AddWin(snowflake(42), "winner", time.Second, 1)
+	s.board(testGuild).AddWin(flake(42), "winner", time.Second, 1)
 	if got := len(s.board(testGuild).Entries()); got != 1 {
 		t.Fatalf("the board holds %d entries, want the win just recorded", got)
 	}
@@ -663,7 +668,7 @@ func TestTheLeaderboardCommandWorksWithTheGameOff(t *testing.T) {
 	opts.Enabled = false
 	s, guard, _, _ := fixture(t, opts)
 
-	if consumed := s.Command("!leaderboard", "", testGuild, "c1", admin(snowflake(42))); !consumed {
+	if consumed := s.Command("!leaderboard", "", testGuild, "c1", admin(flake(42))); !consumed {
 		t.Error("!leaderboard was not consumed with word games off")
 	}
 	// An embed now, not a code block. The board is deliberately NOT gated on the feature
@@ -677,7 +682,7 @@ func TestTheLeaderboardCommandWorksWithTheGameOff(t *testing.T) {
 // TestAnUnknownCommandIsNotConsumed, so ordinary chat is not swallowed.
 func TestAnUnknownCommandIsNotConsumed(t *testing.T) {
 	s, _, _, _ := fixture(t, enabled())
-	if s.Command("!nonsense", "", testGuild, "c1", admin(snowflake(42))) {
+	if s.Command("!nonsense", "", testGuild, "c1", admin(flake(42))) {
 		t.Error("an unrecognized command was consumed")
 	}
 }
@@ -696,7 +701,7 @@ func TestIntervalModePicksAChannelWithTraffic(t *testing.T) {
 	}
 
 	for range 5 {
-		tracker.Note(testGuild, "c1", snowflake(42))
+		tracker.Note(testGuild, "c1", flake(42))
 	}
 	s.startInterval(testGuild)
 	onePuzzle(t, guard)
@@ -713,12 +718,11 @@ type countingMembers struct {
 	seen map[string]int
 }
 
-func (c *countingMembers) GuildMember(_, userID string, _ ...discordgo.RequestOption) (
-	*discordgo.Member, error) {
+func (c *countingMembers) GetMember(_, userID snowflake.ID, _ ...rest.RequestOpt) (*discord.Member, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seen[userID]++
-	return &discordgo.Member{User: &discordgo.User{ID: userID, Username: "user-" + userID}}, nil
+	c.seen[userID.String()]++
+	return &discord.Member{User: discord.User{ID: userID, Username: "user-" + userID.String()}}, nil
 }
 
 func (c *countingMembers) counts() map[string]int {
@@ -821,7 +825,7 @@ func TestTheSweepRepostsTheAnnouncementToDeliverAHint(t *testing.T) {
 func TestAPlantedWordBecomesThePuzzle(t *testing.T) {
 	s, guard, manager, _ := fixture(t, enabled())
 
-	if consumed := s.Command("!wordgame", "banana", testGuild, "c1", admin(snowflake(1))); !consumed {
+	if consumed := s.Command("!wordgame", "banana", testGuild, "c1", admin(flake(1))); !consumed {
 		t.Fatal("!wordgame with a word was not consumed")
 	}
 	if manager.Active() != 1 {
@@ -842,7 +846,7 @@ func TestAPlantedWordBecomesThePuzzle(t *testing.T) {
 func TestAnUnusableWordIsRefusedOutLoudNamingTheRules(t *testing.T) {
 	s, guard, manager, _ := fixture(t, enabled())
 
-	if consumed := s.Command("!wordgame", "aaaaa", testGuild, "c1", admin(snowflake(1))); !consumed {
+	if consumed := s.Command("!wordgame", "aaaaa", testGuild, "c1", admin(flake(1))); !consumed {
 		t.Fatal("a refused !wordgame was not consumed; it is still a command")
 	}
 	if manager.Active() != 0 {
@@ -863,7 +867,7 @@ func TestAnUnusableWordIsRefusedOutLoudNamingTheRules(t *testing.T) {
 func TestAPlantedWordFromANonAdminStartsNothing(t *testing.T) {
 	s, guard, manager, _ := fixture(t, enabled())
 
-	if consumed := s.Command("!wordgame", "banana", testGuild, "c1", admin(snowflake(999))); !consumed {
+	if consumed := s.Command("!wordgame", "banana", testGuild, "c1", admin(flake(999))); !consumed {
 		t.Error("an unauthorized !wordgame was not consumed")
 	}
 	if manager.Active() != 0 {
@@ -890,7 +894,7 @@ func TestTheLeaderboardResolvesOnlyTheNamesItRenders(t *testing.T) {
 
 	// Two hundred players on the word-game board, all with distinct scores.
 	for i := range 200 {
-		id := snowflake(1000 + i)
+		id := flake(1000 + i)
 		for range 200 - i {
 			s.board(testGuild).AddWin(id, "player", time.Second, 1)
 		}
@@ -900,7 +904,7 @@ func TestTheLeaderboardResolvesOnlyTheNamesItRenders(t *testing.T) {
 	s.members = members
 
 	// The viewer sits well outside the top ten, so their own row is resolved too.
-	s.Command("!leaderboard", "", testGuild, "c1", admin(snowflake(1150)))
+	s.Command("!leaderboard", "", testGuild, "c1", admin(flake(1150)))
 	calls := members.total()
 
 	// Ten rows plus the viewer on the word-game board. The chat board is empty in this
@@ -919,7 +923,7 @@ func TestTheLeaderboardResolvesOnlyTheNamesItRenders(t *testing.T) {
 func TestANameOnBothBoardsIsResolvedOnce(t *testing.T) {
 	s, _, _, _ := fixture(t, enabled())
 
-	viewer := snowflake(500)
+	viewer := flake(500)
 	s.board(testGuild).AddWin(viewer, "player", time.Second, 1)
 
 	// The same person also has chat activity.
@@ -947,13 +951,13 @@ func TestTheBoardShowsTheViewerTheirOwnRank(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 
 	for i := range 30 {
-		id := snowflake(2000 + i)
+		id := flake(2000 + i)
 		for range 30 - i {
 			s.board(testGuild).AddWin(id, "player", time.Second, 1)
 		}
 	}
 
-	viewer := snowflake(2017) // eighteenth by score
+	viewer := flake(2017) // eighteenth by score
 	s.members = &countingMembers{seen: map[string]int{}}
 	s.Command("!leaderboard", "", testGuild, "c1", admin(viewer))
 
@@ -974,9 +978,9 @@ func TestTheBoardShowsTheViewerTheirOwnRank(t *testing.T) {
 // indistinguishable from a bug.
 func TestTheBoardTellsAViewerWithNoScoreThatTheyHaveNone(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
-	s.board(testGuild).AddWin(snowflake(3001), "somebody", time.Second, 1)
+	s.board(testGuild).AddWin(flake(3001), "somebody", time.Second, 1)
 
-	s.Command("!leaderboard", "", testGuild, "c1", admin(snowflake(9999)))
+	s.Command("!leaderboard", "", testGuild, "c1", admin(flake(9999)))
 
 	embeds := guard.posted()
 	if len(embeds) != 1 {
@@ -996,7 +1000,7 @@ func TestARefusedBoardIsNotRetriedAsPlainText(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	guard.refuse = true
 
-	if consumed := s.Command("!leaderboard", "", testGuild, "c1", admin(snowflake(1))); !consumed {
+	if consumed := s.Command("!leaderboard", "", testGuild, "c1", admin(flake(1))); !consumed {
 		t.Error("!leaderboard was not consumed when the guard refused it")
 	}
 	if got := guard.posts(); len(got) != 0 {
@@ -1015,16 +1019,16 @@ func TestGrantedRolesAndMembersMayStartGames(t *testing.T) {
 	opts.AdminUserIDs = nil // nobody is the bootstrap admin, so only grants can say yes
 	s, _, _, _ := fixture(t, opts)
 
-	role := Requester{UserID: snowflake(600), Roles: []string{snowflake(900)}}
-	member := Requester{UserID: snowflake(601)}
+	role := Requester{UserID: flake(600), Roles: []string{flake(900)}}
+	member := Requester{UserID: flake(601)}
 
 	if s.MayStart(testGuild, role) || s.MayStart(testGuild, member) {
 		t.Fatal("somebody could start a game before anything was granted; the list must fail closed")
 	}
 
 	s.update(testGuild, func(set *settings) {
-		set.grant(mention{id: snowflake(900), isRole: true}, true)
-		set.grant(mention{id: snowflake(601)}, true)
+		set.grant(mention{id: flake(900), isRole: true}, true)
+		set.grant(mention{id: flake(601)}, true)
 	})
 
 	if !s.MayStart(testGuild, role) {
@@ -1044,7 +1048,7 @@ func TestGrantedRolesAndMembersMayStartGames(t *testing.T) {
 	}
 
 	s.update(testGuild, func(set *settings) {
-		set.grant(mention{id: snowflake(900), isRole: true}, false)
+		set.grant(mention{id: flake(900), isRole: true}, false)
 	})
 	if s.MayStart(testGuild, role) {
 		t.Error("a revoked role could still start games")
@@ -1065,7 +1069,7 @@ func TestGrantedRolesAndMembersMayStartGames(t *testing.T) {
 			StarterUsers: set.StarterUsers,
 		}
 	})
-	if !slices.Contains(set.StarterUsers, snowflake(601)) {
+	if !slices.Contains(set.StarterUsers, flake(601)) {
 		t.Error("a reset revoked the grants")
 	}
 }

@@ -2,14 +2,14 @@
 //
 // It is one service with two loops, and it exists because the two things it replaced were both
 // reporting into the void. The corpus status line printed sizes and nothing else; the latency
-// monitor made a REST call every two minutes to measure something discordgo already tracks. And
+// monitor made a REST call every two minutes to measure something the gateway already tracks. And
 // four counters that exist specifically so that a persistent problem is visible rather than
 // inferred were read by nothing at all.
 //
 // # The counters are the point
 //
 // Peregrine drops work and refuses output by design, and every one of those decisions is
-// deliberate: the dispatcher drops rather than blocking, because discordgo dispatches every
+// deliberate: the dispatcher drops rather than blocking, because the gateway dispatches every
 // event on its own goroutine and blocking would grow goroutines without bound; the safety gate
 // refuses on both directions. Each is the correct behaviour and each is INVISIBLE, which is the
 // problem. A queue that is persistently full and a blocklist that is firing constantly look
@@ -26,7 +26,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/bot"
 
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/storage"
@@ -45,7 +45,7 @@ type Gate interface {
 	Paused() bool
 }
 
-// Latency reports the gateway heartbeat round trip. *discordgo.Session satisfies it.
+// Latency reports the gateway heartbeat round trip. SessionLatency adapts the client to it.
 //
 // HeartbeatLatency rather than a REST call: the version this replaces called User("@me") every
 // two minutes purely to time it, which is asking the network for something the library already
@@ -327,17 +327,16 @@ func (s *Service) reportLatency() {
 	}
 }
 
-// SessionLatency adapts a session to Latency, and exists so cmd/bot does not hand this package a
-// *discordgo.Session it would then have to import discordgo to name.
-func SessionLatency(session *discordgo.Session) Latency { return sessionLatency{s: session} }
+// SessionLatency adapts the client's gateway to Latency.
+func SessionLatency(c *bot.Client) Latency { return sessionLatency{c: c} }
 
-type sessionLatency struct{ s *discordgo.Session }
+type sessionLatency struct{ c *bot.Client }
 
 func (l sessionLatency) HeartbeatLatency() time.Duration {
-	if l.s == nil {
+	if l.c == nil || l.c.Gateway == nil {
 		return 0
 	}
-	return l.s.HeartbeatLatency()
+	return l.c.Gateway.Latency()
 }
 
 // addStatus sums two corpus statuses.

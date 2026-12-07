@@ -19,7 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
 
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/ingest"
@@ -53,7 +54,7 @@ type Options struct {
 
 // Service is the feature.
 type Service struct {
-	session *discordgo.Session
+	session rest.Rest
 	corpora storage.Corpora
 	learner *learn.Learner
 	opts    Options
@@ -63,8 +64,8 @@ type Service struct {
 	// once rather than once per mention per message.
 	//
 	// This is not the same object as session on purpose: the walk itself wants the real
-	// session, and only names.Resolve makes the repeated call. discordgo's GuildMember is an
-	// unconditional REST GET with no state-cache check, so the first bootstrap over a large
+	// session, and only names.Resolve makes the repeated call. disgo's GetMember is an
+	// unconditional REST GET, and peregrine has no member cache (no GuildMembers intent), so the first bootstrap over a large
 	// lookback pays one request per mention across the whole window. That was invisible while
 	// the only long walk lived in another package with its own private cache.
 	members names.Session
@@ -76,7 +77,7 @@ type Service struct {
 // New builds the service. It takes the Learner rather than building one, because the corpus
 // writer is one per process and the reactor holds the same instance: two Learners would mean two
 // bot IDs and two mention patterns, and only one of them would ever be told who the bot is.
-func New(session *discordgo.Session, corpora storage.Corpora, learner *learn.Learner, opts Options) *Service {
+func New(session rest.Rest, corpora storage.Corpora, learner *learn.Learner, opts Options) *Service {
 	return &Service{
 		session: session,
 		corpora: corpora,
@@ -185,8 +186,8 @@ type learner struct {
 // fetched over REST carries an EMPTY GuildID, so reaching for the field here would file every
 // backfilled message in the bot under one key. storage.Set refuses the empty guild outright,
 // which turns that mistake into a loud failure instead of a corpus nobody can explain.
-func (l learner) Learn(m *discordgo.Message, guildID string) error {
-	mentioned := names.OfMessage(l.session, l.corpora, &discordgo.MessageCreate{Message: m}, guildID)
+func (l learner) Learn(m discord.Message, guildID string) error {
+	mentioned := names.OfMessage(l.session, l.corpora, m, guildID)
 
 	// One answer to "what is this person called", shared with the live handler. This was
 	// hand-built here and hand-built again in chat, and neither copy knew about GlobalName.
@@ -197,7 +198,7 @@ func (l learner) Learn(m *discordgo.Message, guildID string) error {
 		return err
 	}
 	return store.Update(func(w *storage.Writer) error {
-		return l.learner.Message(w, m.Content, m.ID, author, mentioned)
+		return l.learner.Message(w, m.Content, m.ID.String(), author, mentioned)
 	})
 }
 

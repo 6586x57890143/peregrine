@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/bot"
 
 	"github.com/6586x57890143/peregrine/internal/config"
 	"github.com/6586x57890143/peregrine/internal/safety"
@@ -50,9 +50,9 @@ type Service interface {
 // Deps is the fixed set of shared services injected into every service at Init,
 // so nothing reaches for a global.
 type Deps struct {
-	Session *discordgo.Session
-	Config  *config.Config
-	Logger  *slog.Logger
+	Client *bot.Client
+	Config *config.Config
+	Logger *slog.Logger
 
 	// Corpora is one corpus per guild. It used to be a single *storage.Store, and before
 	// that the raw *bbolt.DB; each narrowing made a class of bug unwritable rather than

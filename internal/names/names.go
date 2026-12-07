@@ -26,7 +26,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/storage"
 	"github.com/6586x57890143/peregrine/internal/text"
@@ -64,10 +66,11 @@ var mentionMarkup = regexp.MustCompile(`<@!?(\d+)>`)
 //
 // Order is display-first because Substitute and Primary want the spelling a human would have
 // typed, not the handle underneath it.
-func Spellings(u *discordgo.User, member *discordgo.Member) []User {
-	if u == nil {
+func Spellings(u discord.User, member *discord.Member) []User {
+	if u.ID == 0 {
 		return nil
 	}
+	id := u.ID.String()
 
 	out := make([]User, 0, 3)
 	seen := make(map[string]struct{}, 3)
@@ -80,13 +83,15 @@ func Spellings(u *discordgo.User, member *discordgo.Member) []User {
 			return
 		}
 		seen[lower] = struct{}{}
-		out = append(out, User{Name: name, UserID: u.ID, Username: u.Username})
+		out = append(out, User{Name: name, UserID: id, Username: u.Username})
 	}
 
-	if member != nil {
-		add(member.Nick)
+	if member != nil && member.Nick != nil {
+		add(*member.Nick)
 	}
-	add(u.GlobalName)
+	if u.GlobalName != nil {
+		add(*u.GlobalName)
+	}
 	add(u.Username)
 	return out
 }
@@ -103,7 +108,7 @@ func Spellings(u *discordgo.User, member *discordgo.Member) []User {
 // guild nickname and a different global name gets the nickname recorded and the global name
 // not. Record always writes the username as the canonical form, and the moment anybody
 // @mentions that person Resolve records all three, so the gap closes on its own.
-func Primary(u *discordgo.User, member *discordgo.Member) User {
+func Primary(u discord.User, member *discord.Member) User {
 	all := Spellings(u, member)
 	if len(all) == 0 {
 		return User{}
@@ -149,10 +154,29 @@ func Substitute(content string, users []User) string {
 	})
 }
 
-// Session is the part of discordgo the resolver needs. Declared here so a test needs one
-// method rather than a gateway connection.
+// Session is the part of disgo's REST client the resolver needs. Declared here so a test
+// needs one method rather than a gateway connection. rest.Rest satisfies it, and so does
+// NewCachedSession's wrapper, which is what production passes.
 type Session interface {
-	GuildMember(guildID, userID string, options ...discordgo.RequestOption) (*discordgo.Member, error)
+	GetMember(guildID, userID snowflake.ID, opts ...rest.RequestOpt) (*discord.Member, error)
+}
+
+// member is guildID's member userID through s, or nil. IDs arrive as strings because the
+// corpus keys by them; one that is not a snowflake asks Discord nothing.
+func member(s Session, guildID, userID string) *discord.Member {
+	if s == nil || guildID == "" {
+		return nil
+	}
+	g, err1 := snowflake.Parse(guildID)
+	u, err2 := snowflake.Parse(userID)
+	if err1 != nil || err2 != nil {
+		return nil
+	}
+	m, err := s.GetMember(g, u)
+	if err != nil {
+		return nil
+	}
+	return m
 }
 
 // Resolve returns the people explicitly @mentioned in a message, with their per-guild
@@ -160,29 +184,23 @@ type Session interface {
 //
 // The ID set goes back to the caller so FromContent does not add anyone twice, which is
 // what stops a message that both mentions and names somebody counting them as two people.
-func Resolve(s Session, mentions []*discordgo.User, guildID string) ([]User, map[string]struct{}) {
+func Resolve(s Session, mentions []discord.User, guildID string) ([]User, map[string]struct{}) {
 	users := []User{}
 	seen := make(map[string]struct{}, len(mentions))
 
 	for _, u := range mentions {
-		if u == nil {
+		if u.ID == 0 {
 			continue
 		}
-		if _, ok := seen[u.ID]; ok {
+		id := u.ID.String()
+		if _, ok := seen[id]; ok {
 			continue
 		}
-		seen[u.ID] = struct{}{}
+		seen[id] = struct{}{}
 
 		// The server nickname, when there is one. This is the only REST call on this path, and
 		// it is the only spelling the gateway payload does not already carry.
-		var member *discordgo.Member
-		if guildID != "" && s != nil {
-			if got, err := s.GuildMember(guildID, u.ID); err == nil {
-				member = got
-			}
-		}
-
-		users = append(users, Spellings(u, member)...)
+		users = append(users, Spellings(u, member(s, guildID, id))...)
 	}
 	return users, seen
 }
@@ -293,7 +311,7 @@ func Record(w *storage.Writer, name, discordUserID, username string) (string, er
 // A corpus read failure degrades to the @mentions alone rather than failing the message.
 // Losing the names somebody typed costs the bot some association data; losing the message
 // costs it the message.
-func OfMessage(s Session, corpora storage.Corpora, m *discordgo.MessageCreate, guildID string) []User {
+func OfMessage(s Session, corpora storage.Corpora, m discord.Message, guildID string) []User {
 	users, seen := Resolve(s, m.Mentions, guildID)
 
 	// The guild's own corpus, M31. The parameter was already here for the REST half, which

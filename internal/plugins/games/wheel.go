@@ -9,7 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/names"
 	"github.com/6586x57890143/peregrine/internal/storage"
@@ -158,7 +159,7 @@ func wheelRefusal(err error) (string, bool) {
 	return "something went wrong", false
 }
 
-func (s *Service) refuseWheel(i *discordgo.Interaction, err error) {
+func (s *Service) refuseWheel(i *discordguard.Interaction, err error) {
 	msg, known := wheelRefusal(err)
 	if !known {
 		log.Printf("[WHEEL] unexpected error in %s: %v", i.ChannelID, err)
@@ -168,51 +169,20 @@ func (s *Service) refuseWheel(i *discordgo.Interaction, err error) {
 
 // interactionPlayer is who pressed, and the name the card shows them under. Stored at join
 // time by the engine, so rendering never makes a REST call for a name.
-func interactionPlayer(i *discordgo.Interaction) (userID, name string) {
-	if i.Member != nil && i.Member.User != nil {
-		return i.Member.User.ID, names.Primary(i.Member.User, i.Member).Name
+func interactionPlayer(i *discordguard.Interaction) (userID, name string) {
+	if i.User.ID == 0 {
+		return "", ""
 	}
-	if i.User != nil {
-		return i.User.ID, names.Primary(i.User, nil).Name
-	}
-	return "", ""
+	return i.User.ID.String(), names.Primary(i.User, i.Member).Name
 }
 
 // modalText reads a modal submit's custom_id and its one text input, or "" when the payload is
-// not one. Comma-ok all the way down, for componentID's reason: the interaction type and its
-// data are two fields off the wire, and a type assertion that trusts them panics the goroutine
-// reading a malformed payload. Both pointer and value components are accepted, because
-// discordgo decodes pointers and a hand-built payload may not.
-func modalText(i *discordgo.Interaction) (customID, text string) {
-	if i == nil {
+// not one.
+func modalText(i *discordguard.Interaction) (customID, text string) {
+	if i == nil || i.Type != discord.InteractionTypeModalSubmit {
 		return "", ""
 	}
-	data, ok := i.Data.(discordgo.ModalSubmitInteractionData)
-	if !ok {
-		return "", ""
-	}
-	for _, c := range data.Components {
-		var row []discordgo.MessageComponent
-		switch r := c.(type) {
-		case *discordgo.ActionsRow:
-			row = r.Components
-		case discordgo.ActionsRow:
-			row = r.Components
-		}
-		for _, cc := range row {
-			switch in := cc.(type) {
-			case *discordgo.TextInput:
-				if in.CustomID == wheelInputID {
-					return data.CustomID, in.Value
-				}
-			case discordgo.TextInput:
-				if in.CustomID == wheelInputID {
-					return data.CustomID, in.Value
-				}
-			}
-		}
-	}
-	return data.CustomID, ""
+	return i.CustomID, i.Fields[wheelInputID]
 }
 
 // handleWheel is /wheel: open a lobby in this channel.
@@ -221,7 +191,7 @@ func modalText(i *discordgo.Interaction) (customID, text string) {
 // thing everybody plays goes to the channel, and "it's up" goes to the person who asked.
 // Anyone may open one, within the channels games may run in. A lobby is opt-in, one per
 // channel, and closes on its own, which is not the shape of anything that needs an admin.
-func (s *Service) handleWheel(i *discordgo.Interaction) {
+func (s *Service) handleWheel(i *discordguard.Interaction) {
 	if !s.wheelOn() {
 		s.guard.Respond(i, "the wheel is off right now", true)
 		return
@@ -267,7 +237,7 @@ func (s *Service) postWheel(v wheel.View) bool {
 	if !ok || msg == nil {
 		return false
 	}
-	s.wheels.Posted(v.ChannelID, msg.ID, v.Version)
+	s.wheels.Posted(v.ChannelID, msg.ID.String(), v.Version)
 	s.mu.Lock()
 	s.wheelPostedAt[v.ChannelID] = time.Now()
 	s.mu.Unlock()
@@ -280,8 +250,8 @@ func (s *Service) postWheel(v wheel.View) bool {
 // fail on, whose turn and which turn, are made BEFORE the form opens, so nobody types an
 // answer that could never be applied. Everything else about the move is the engine's to judge
 // on submit.
-func (s *Service) handleWheelButton(i *discordgo.Interaction) {
-	action, turn, ok := parseWheelID(componentID(i))
+func (s *Service) handleWheelButton(i *discordguard.Interaction) {
+	action, turn, ok := parseWheelID(i.CustomID)
 	if !ok {
 		return
 	}
@@ -309,13 +279,15 @@ func (s *Service) handleWheelButton(i *discordgo.Interaction) {
 		case turn != v.Turn:
 			s.refuseWheel(i, wheel.ErrStaleTurn)
 		default:
-			s.guard.RespondModal(i, wheelID(action, turn), title, discordgo.TextInput{
-				CustomID:  wheelInputID,
-				Label:     label,
-				Style:     discordgo.TextInputShort,
-				Required:  true,
-				MinLength: 1,
-				MaxLength: maxLen,
+			s.guard.RespondModal(i, wheelID(action, turn), title, discordguard.Input{
+				Label: label,
+				Text: discord.TextInputComponent{
+					CustomID:  wheelInputID,
+					Style:     discord.TextInputStyleShort,
+					Required:  true,
+					MinLength: new(1),
+					MaxLength: maxLen,
+				},
 			})
 		}
 		return
@@ -341,7 +313,7 @@ func wheelModal(kind wheel.ActionKind) (title, label string, maxLen int, typed b
 
 // handleWheelModal is a submitted form. A form can only have been opened from a card, so its
 // answer repaints that card like a press does.
-func (s *Service) handleWheelModal(i *discordgo.Interaction) {
+func (s *Service) handleWheelModal(i *discordguard.Interaction) {
 	id, text := modalText(i)
 	action, turn, ok := parseWheelID(id)
 	if !ok {
@@ -367,7 +339,7 @@ func (s *Service) handleWheelModal(i *discordgo.Interaction) {
 // already says whether it may; what cannot happen is repainting a message that is gone. So that
 // press is acknowledged without a change and the match is left stale, and the sweep repaints
 // the live card within a second.
-func (s *Service) applyWheel(i *discordgo.Interaction, a wheel.Action, before wheel.View) {
+func (s *Service) applyWheel(i *discordguard.Interaction, a wheel.Action, before wheel.View) {
 	u, err := s.wheels.Act(i.ChannelID, a)
 	if err != nil {
 		s.refuseWheel(i, err)
@@ -375,7 +347,7 @@ func (s *Service) applyWheel(i *discordgo.Interaction, a wheel.Action, before wh
 	}
 	embed, comps := wheelCard(u.View, s.opts.WheelAssetURL)
 	switch {
-	case i.Message != nil && before.MessageID != "" && i.Message.ID != before.MessageID:
+	case i.MessageID != "" && before.MessageID != "" && i.MessageID != before.MessageID:
 		s.guard.Acknowledge(i)
 		if u.Result != nil {
 			// The match is gone from the manager, so the sweep cannot see it to repaint.
@@ -516,7 +488,7 @@ func readWallet(r *storage.Reader) (map[string]int, error) {
 }
 
 // handleWallet is /wallet: lifetime gold in this server, and this week's.
-func (s *Service) handleWallet(i *discordgo.Interaction) {
+func (s *Service) handleWallet(i *discordguard.Interaction) {
 	if i.GuildID == "" {
 		s.guard.Respond(i, "wallets are per server, ask in one", true)
 		return

@@ -5,18 +5,28 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/dbtest"
 	"github.com/6586x57890143/peregrine/internal/names"
 	"github.com/6586x57890143/peregrine/internal/storage"
 )
 
-func snowflake(n int) string {
+func sf(n int) string {
 	return strconv.FormatUint((uint64(n)<<22)|1, 10)
 }
 
-// fakeSession answers GuildMember from a map, and counts the calls, because how many REST
+func id(n int) snowflake.ID { return snowflake.MustParse(sf(n)) }
+
+func ptr(s string) *string { return &s }
+
+// guild is the guild every resolver test asks in: a real snowflake, since an ID that is not
+// one asks Discord nothing.
+var guild = sf(77)
+
+// fakeSession answers GetMember from a map, and counts the calls, because how many REST
 // requests this makes is the thing that mattered: a message mentioning three people used to
 // cost nine of them.
 type fakeSession struct {
@@ -25,16 +35,16 @@ type fakeSession struct {
 	fail  bool
 }
 
-func (f *fakeSession) GuildMember(_, userID string, _ ...discordgo.RequestOption) (*discordgo.Member, error) {
+func (f *fakeSession) GetMember(_, userID snowflake.ID, _ ...rest.RequestOpt) (*discord.Member, error) {
 	f.calls++
 	if f.fail {
 		return nil, errors.New("no such member")
 	}
-	nick, ok := f.nicks[userID]
+	nick, ok := f.nicks[userID.String()]
 	if !ok {
-		return &discordgo.Member{}, nil
+		return &discord.Member{}, nil
 	}
-	return &discordgo.Member{Nick: nick}, nil
+	return &discord.Member{Nick: &nick}, nil
 }
 
 // TestResolveReturnsBothSpellingsOfAPerson.
@@ -42,10 +52,10 @@ func (f *fakeSession) GuildMember(_, userID string, _ ...discordgo.RequestOption
 // The same person appears twice when they have a nickname, deliberately: the corpus learns both
 // spellings, because people address each other by whichever they see.
 func TestResolveReturnsBothSpellingsOfAPerson(t *testing.T) {
-	s := &fakeSession{nicks: map[string]string{snowflake(1): "birdlover"}}
-	mentions := []*discordgo.User{{ID: snowflake(1), Username: "alice"}}
+	s := &fakeSession{nicks: map[string]string{sf(1): "birdlover"}}
+	mentions := []discord.User{{ID: id(1), Username: "alice"}}
 
-	users, seen := names.Resolve(s, mentions, "g1")
+	users, seen := names.Resolve(s, mentions, guild)
 	if len(users) != 2 {
 		t.Fatalf("Resolve returned %d users, want the username and the nickname: %+v", len(users), users)
 	}
@@ -67,30 +77,30 @@ func TestResolveReturnsBothSpellingsOfAPerson(t *testing.T) {
 // message can mention the same person five times.
 func TestResolveDeduplicatesRepeatedMentions(t *testing.T) {
 	s := &fakeSession{}
-	mentions := []*discordgo.User{
-		{ID: snowflake(1), Username: "alice"},
-		{ID: snowflake(1), Username: "alice"},
-		{ID: snowflake(1), Username: "alice"},
+	mentions := []discord.User{
+		{ID: id(1), Username: "alice"},
+		{ID: id(1), Username: "alice"},
+		{ID: id(1), Username: "alice"},
 	}
 
-	users, _ := names.Resolve(s, mentions, "g1")
+	users, _ := names.Resolve(s, mentions, guild)
 	if len(users) != 1 {
 		t.Errorf("Resolve returned %d users for one person mentioned three times", len(users))
 	}
 	if s.calls != 1 {
-		t.Errorf("made %d GuildMember requests for one person, want 1", s.calls)
+		t.Errorf("made %d GetMember requests for one person, want 1", s.calls)
 	}
 }
 
 // TestResolveWithoutAGuildMakesNoRequests. A direct message has no guild, so there is no
 // nickname to fetch, and asking anyway would be a REST call whose answer cannot exist.
 func TestResolveWithoutAGuildMakesNoRequests(t *testing.T) {
-	s := &fakeSession{nicks: map[string]string{snowflake(1): "birdlover"}}
-	mentions := []*discordgo.User{{ID: snowflake(1), Username: "alice"}}
+	s := &fakeSession{nicks: map[string]string{sf(1): "birdlover"}}
+	mentions := []discord.User{{ID: id(1), Username: "alice"}}
 
 	users, _ := names.Resolve(s, mentions, "")
 	if s.calls != 0 {
-		t.Errorf("made %d GuildMember requests with no guild ID", s.calls)
+		t.Errorf("made %d GetMember requests with no guild ID", s.calls)
 	}
 	if len(users) != 1 {
 		t.Errorf("returned %d users, want just the username", len(users))
@@ -102,9 +112,9 @@ func TestResolveWithoutAGuildMakesNoRequests(t *testing.T) {
 // worth.
 func TestResolveToleratesAFailedLookup(t *testing.T) {
 	s := &fakeSession{fail: true}
-	mentions := []*discordgo.User{{ID: snowflake(1), Username: "alice"}}
+	mentions := []discord.User{{ID: id(1), Username: "alice"}}
 
-	users, _ := names.Resolve(s, mentions, "g1")
+	users, _ := names.Resolve(s, mentions, guild)
 	if len(users) != 1 || users[0].Name != "alice" {
 		t.Errorf("users = %+v, want the username alone", users)
 	}
@@ -115,7 +125,7 @@ func TestRecordWritesACanonicalNameAndAnAlias(t *testing.T) {
 	s := dbtest.Store(t)
 
 	if err := s.Update(func(w *storage.Writer) error {
-		canonical, err := names.Record(w, "birdlover", snowflake(1), "alice")
+		canonical, err := names.Record(w, "birdlover", sf(1), "alice")
 		if err != nil {
 			return err
 		}
@@ -165,7 +175,7 @@ func TestCanonicalDoesNotRecognizeAnUnknownWord(t *testing.T) {
 func TestFromContentFindsNamesNobodyMentioned(t *testing.T) {
 	s := dbtest.Store(t)
 	if err := s.Update(func(w *storage.Writer) error {
-		_, err := names.Record(w, "alice", snowflake(1), "alice")
+		_, err := names.Record(w, "alice", sf(1), "alice")
 		return err
 	}); err != nil {
 		t.Fatalf("Record: %v", err)
@@ -187,14 +197,14 @@ func TestFromContentFindsNamesNobodyMentioned(t *testing.T) {
 func TestFromContentSkipsPeopleAlreadyMentioned(t *testing.T) {
 	s := dbtest.Store(t)
 	if err := s.Update(func(w *storage.Writer) error {
-		_, err := names.Record(w, "alice", snowflake(1), "alice")
+		_, err := names.Record(w, "alice", sf(1), "alice")
 		return err
 	}); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
 	if err := s.View(func(r *storage.Reader) error {
-		seen := map[string]struct{}{snowflake(1): {}}
+		seen := map[string]struct{}{sf(1): {}}
 		if got := names.FromContent(r, "alice is here", seen); len(got) != 0 {
 			t.Errorf("FromContent = %+v, want nothing: this person was already consumed", got)
 		}
@@ -209,7 +219,7 @@ func TestFromContentSkipsPeopleAlreadyMentioned(t *testing.T) {
 func TestFromContentResolvesAnAliasToItsCanonicalRecord(t *testing.T) {
 	s := dbtest.Store(t)
 	if err := s.Update(func(w *storage.Writer) error {
-		_, err := names.Record(w, "birdlover", snowflake(1), "alice")
+		_, err := names.Record(w, "birdlover", sf(1), "alice")
 		return err
 	}); err != nil {
 		t.Fatalf("Record: %v", err)
@@ -220,7 +230,7 @@ func TestFromContentResolvesAnAliasToItsCanonicalRecord(t *testing.T) {
 		if len(got) != 1 {
 			t.Fatalf("FromContent = %+v, want one user", got)
 		}
-		if got[0].Name != "alice" || got[0].UserID != snowflake(1) {
+		if got[0].Name != "alice" || got[0].UserID != sf(1) {
 			t.Errorf("user = %+v, want the canonical name and the user ID", got[0])
 		}
 		return nil
@@ -242,23 +252,23 @@ func TestOfMessageDegradesToMentionsWhenTheCorpusIsUnreadable(t *testing.T) {
 	}
 
 	sess := &fakeSession{}
-	m := &discordgo.MessageCreate{Message: &discordgo.Message{
-		ID:       snowflake(5),
+	m := discord.Message{
+		ID:       id(5),
 		Content:  "alice was right",
-		Mentions: []*discordgo.User{{ID: snowflake(1), Username: "alice"}},
-	}}
+		Mentions: []discord.User{{ID: id(1), Username: "alice"}},
+	}
 
-	got := names.OfMessage(sess, storage.Single(s), m, "g1")
+	got := names.OfMessage(sess, storage.Single(s), m, guild)
 	if len(got) != 1 || got[0].Name != "alice" {
 		t.Errorf("OfMessage = %+v, want the @mentions alone", got)
 	}
 }
 
-// TestNilMentionsAreSkipped rather than dereferenced. discordgo's slices are built from JSON and
-// a nil entry is cheap to guard against.
-func TestNilMentionsAreSkipped(t *testing.T) {
+// TestBlankMentionsAreSkipped. disgo's slices are built from JSON and a zero user, with no ID
+// to key a name on, is cheap to guard against.
+func TestBlankMentionsAreSkipped(t *testing.T) {
 	s := &fakeSession{}
-	users, _ := names.Resolve(s, []*discordgo.User{nil, {ID: snowflake(1), Username: "alice"}}, "")
+	users, _ := names.Resolve(s, []discord.User{{}, {ID: id(1), Username: "alice"}}, "")
 	if len(users) != 1 {
 		t.Errorf("users = %+v, want just alice", users)
 	}
@@ -270,8 +280,8 @@ func TestNilMentionsAreSkipped(t *testing.T) {
 // from all three sites that hand-built this, which since usernames became lowercase handles is
 // the one most people are actually addressed by.
 func TestSpellingsCoversAllThreeNames(t *testing.T) {
-	u := &discordgo.User{ID: snowflake(1), Username: "alice", GlobalName: "Alice A"}
-	member := &discordgo.Member{Nick: "birdlover"}
+	u := discord.User{ID: id(1), Username: "alice", GlobalName: ptr("Alice A")}
+	member := &discord.Member{Nick: ptr("birdlover")}
 
 	got := names.Spellings(u, member)
 	if len(got) != 3 {
@@ -286,7 +296,7 @@ func TestSpellingsCoversAllThreeNames(t *testing.T) {
 	// Every entry is the same person under the same canonical form, which is what lets
 	// Record write them as aliases pointing at one name.
 	for _, u := range got {
-		if u.UserID != snowflake(1) || u.Username != "alice" {
+		if u.UserID != sf(1) || u.Username != "alice" {
 			t.Errorf("entry %+v does not carry the canonical identity", u)
 		}
 	}
@@ -295,21 +305,21 @@ func TestSpellingsCoversAllThreeNames(t *testing.T) {
 // TestSpellingsCollapsesDuplicates. A nickname identical to the username is one name, and a
 // person whose global name only differs in case is not two people.
 func TestSpellingsCollapsesDuplicates(t *testing.T) {
-	u := &discordgo.User{ID: snowflake(1), Username: "alice", GlobalName: "Alice"}
-	got := names.Spellings(u, &discordgo.Member{Nick: "alice"})
+	u := discord.User{ID: id(1), Username: "alice", GlobalName: ptr("Alice")}
+	got := names.Spellings(u, &discord.Member{Nick: ptr("alice")})
 	if len(got) != 1 {
 		t.Errorf("Spellings = %+v, want one spelling", got)
 	}
 }
 
-// TestPrimaryToleratesANilUser, because indexing Spellings would panic and a nil Author has
+// TestPrimaryToleratesABlankUser, because indexing Spellings would panic and a blank Author has
 // turned up in a fixture here before. Production always having one is not a reason to write the
 // version that crashes if it does not.
-func TestPrimaryToleratesANilUser(t *testing.T) {
-	if got := names.Primary(nil, nil); got != (names.User{}) {
-		t.Errorf("Primary(nil, nil) = %+v, want the zero User", got)
+func TestPrimaryToleratesABlankUser(t *testing.T) {
+	if got := names.Primary(discord.User{}, nil); got != (names.User{}) {
+		t.Errorf("Primary of a blank user = %+v, want the zero User", got)
 	}
-	got := names.Primary(&discordgo.User{ID: snowflake(1), Username: "alice"}, nil)
+	got := names.Primary(discord.User{ID: id(1), Username: "alice"}, nil)
 	if got.Name != "alice" {
 		t.Errorf("Primary = %+v, want the username when there is nothing else", got)
 	}
@@ -322,12 +332,12 @@ func TestPrimaryToleratesANilUser(t *testing.T) {
 // where a name belongs.
 func TestSubstituteTurnsMentionsIntoNames(t *testing.T) {
 	users := []names.User{
-		{Name: "birdlover", UserID: snowflake(1), Username: "alice"},
-		{Name: "alice", UserID: snowflake(1), Username: "alice"},
-		{Name: "bob", UserID: snowflake(2), Username: "bob"},
+		{Name: "birdlover", UserID: sf(1), Username: "alice"},
+		{Name: "alice", UserID: sf(1), Username: "alice"},
+		{Name: "bob", UserID: sf(2), Username: "bob"},
 	}
 
-	in := "<@" + snowflake(1) + "> and <@!" + snowflake(2) + "> are at it again"
+	in := "<@" + sf(1) + "> and <@!" + sf(2) + "> are at it again"
 	want := "birdlover and bob are at it again"
 	if got := names.Substitute(in, users); got != want {
 		t.Errorf("Substitute = %q, want %q", got, want)
@@ -338,9 +348,9 @@ func TestSubstituteTurnsMentionsIntoNames(t *testing.T) {
 // sentence and cost the structure around it, and leaving it is exactly today's behaviour for
 // every mention.
 func TestSubstituteLeavesAnUnknownIDAlone(t *testing.T) {
-	users := []names.User{{Name: "alice", UserID: snowflake(1), Username: "alice"}}
+	users := []names.User{{Name: "alice", UserID: sf(1), Username: "alice"}}
 
-	in := "<@" + snowflake(9) + "> said something"
+	in := "<@" + sf(9) + "> said something"
 	if got := names.Substitute(in, users); got != in {
 		t.Errorf("Substitute = %q, want it unchanged", got)
 	}
@@ -349,9 +359,9 @@ func TestSubstituteLeavesAnUnknownIDAlone(t *testing.T) {
 // TestSubstituteIgnoresRoleMentions. A role is not a person this package can name, and <@&123>
 // has an ampersand where the pattern wants a digit.
 func TestSubstituteIgnoresRoleMentions(t *testing.T) {
-	users := []names.User{{Name: "alice", UserID: snowflake(1), Username: "alice"}}
+	users := []names.User{{Name: "alice", UserID: sf(1), Username: "alice"}}
 
-	in := "<@&" + snowflake(1) + "> get in here"
+	in := "<@&" + sf(1) + "> get in here"
 	if got := names.Substitute(in, users); got != in {
 		t.Errorf("Substitute = %q, want a role mention left alone", got)
 	}

@@ -28,7 +28,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/core"
 )
@@ -36,7 +36,7 @@ import (
 // Guard is the send chokepoint. A transcript is text the bot posts, so it goes through mention
 // suppression, the emit gate and the pause switch like anything else.
 type Guard interface {
-	SendReply(channelID, content string, ref *discordgo.MessageReference) (*discordgo.Message, bool)
+	SendReply(channelID, content, replyTo string) (*discord.Message, bool)
 	Edit(channelID, messageID, content string) bool
 }
 
@@ -180,7 +180,7 @@ func (s *Service) Dropped() int {
 // Returning false is the normal case for almost every message. The caller does not consume the
 // message either way: a voice note is still a message, and one that happens to carry audio is
 // not addressed to the bot.
-func (s *Service) Offer(channelID, messageID, _ string, attachments []discordgo.MessageAttachment) bool {
+func (s *Service) Offer(channelID, messageID, _ string, attachments []discord.Attachment) bool {
 	if !s.Available() {
 		return false
 	}
@@ -191,8 +191,7 @@ func (s *Service) Offer(channelID, messageID, _ string, attachments []discordgo.
 			continue
 		}
 
-		placeholder, ok := s.guard.SendReply(channelID, "\U0001F50A transcription in progress...",
-			&discordgo.MessageReference{MessageID: messageID, ChannelID: channelID})
+		placeholder, ok := s.guard.SendReply(channelID, "\U0001F50A transcription in progress...", messageID)
 		if !ok {
 			log.Printf("[VOICE] placeholder not sent, skipping transcription")
 			continue
@@ -203,7 +202,7 @@ func (s *Service) Offer(channelID, messageID, _ string, attachments []discordgo.
 			url:           att.URL,
 			channelID:     channelID,
 			messageID:     messageID,
-			placeholderID: placeholder.ID,
+			placeholderID: placeholder.ID.String(),
 		}:
 			took = true
 		default:
@@ -213,7 +212,7 @@ func (s *Service) Offer(channelID, messageID, _ string, attachments []discordgo.
 			s.droppedLock.Lock()
 			s.dropped++
 			s.droppedLock.Unlock()
-			s.guard.Edit(channelID, placeholder.ID, "transcription queue is full, skipping this one")
+			s.guard.Edit(channelID, placeholder.ID.String(), "transcription queue is full, skipping this one")
 		}
 	}
 	return took

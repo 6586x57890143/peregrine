@@ -75,9 +75,9 @@ func Shortcode(token string) (string, bool) {
 // EmojiResolver turns a :shortcode: into a Discord emote reference such as
 // <a:name:id>, or returns false if the guild has no such emote.
 //
-// An interface rather than a *discordgo.Session because it is the only thing
-// CleanSentence needed the session for, and taking the session would drag
-// discordgo into a leaf package and make the sentence cleaner untestable. The
+// An interface rather than the Discord client because it is the only thing
+// CleanSentence needs from it, and taking the client would drag the Discord
+// library into a leaf package and make the sentence cleaner untestable. The
 // consumer declares the minimal interface; the concrete type satisfies it
 // structurally, which is the seam pattern the rest of the restructure uses.
 type EmojiResolver interface {

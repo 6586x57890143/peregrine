@@ -4,15 +4,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 )
 
 // The member cache, and why it lives in this package.
 //
 // # The cost it removes
 //
-// Resolve calls GuildMember once per mention to pick up a per-guild nickname, which is the one
-// spelling the gateway payload does not carry. discordgo issues that as an unconditional REST
+// Resolve calls GetMember once per mention to pick up a per-guild nickname, which is the one
+// spelling the gateway payload does not carry. disgo issues that as an unconditional REST
 // GET with no state-cache check, so on a history walk it is one request per mention per message
 // ever sent. A corpus of half a million messages with a mention on a third of them is six
 // figures of requests, which Discord answers with rate limits whose retries make the pass
@@ -35,12 +37,12 @@ type cachedSession struct {
 	now   func() time.Time // injectable so a test can expire an entry without sleeping
 
 	mu      sync.Mutex
-	entries map[string]memberEntry
+	entries map[memberKey]memberEntry
 	saved   int
 }
 
 type memberEntry struct {
-	member *discordgo.Member // nil records a member who could not be fetched
+	member *discord.Member // nil records a member who could not be fetched
 	at     time.Time
 }
 
@@ -64,7 +66,7 @@ func NewCachedSession(s Session, ttl time.Duration, max int) Session {
 		ttl:     ttl,
 		max:     max,
 		now:     time.Now,
-		entries: make(map[string]memberEntry, max),
+		entries: make(map[memberKey]memberEntry, max),
 	}
 }
 
@@ -75,8 +77,8 @@ func NewCachedSession(s Session, ttl time.Duration, max int) Session {
 // every message they ever sent is the worst version of this. Resolve already handles a nil
 // member by falling back to the spellings the gateway payload carries, so the nil is a
 // complete answer rather than a missing one.
-func (c *cachedSession) GuildMember(guildID, userID string, options ...discordgo.RequestOption) (*discordgo.Member, error) {
-	key := guildID + "\x00" + userID
+func (c *cachedSession) GetMember(guildID, userID snowflake.ID, opts ...rest.RequestOpt) (*discord.Member, error) {
+	key := memberKey{guildID, userID}
 
 	c.mu.Lock()
 	if e, ok := c.entries[key]; ok && c.now().Sub(e.at) < c.ttl {
@@ -89,7 +91,7 @@ func (c *cachedSession) GuildMember(guildID, userID string, options ...discordgo
 	// Fetched OUTSIDE the lock. Holding a mutex across a REST round trip would serialize every
 	// channel worker in a walk behind one HTTP request, which is the shape CLAUDE.md records
 	// about holding imageURLMutex across a store.Update.
-	got, err := c.inner.GuildMember(guildID, userID, options...)
+	got, err := c.inner.GetMember(guildID, userID, opts...)
 	if err != nil {
 		got = nil
 	}
@@ -110,7 +112,7 @@ func (c *cachedSession) evictIfFull() {
 	if len(c.entries) < c.max {
 		return
 	}
-	var oldestKey string
+	var oldestKey memberKey
 	var oldest time.Time
 	for k, e := range c.entries {
 		if oldest.IsZero() || e.at.Before(oldest) {
@@ -118,6 +120,32 @@ func (c *cachedSession) evictIfFull() {
 		}
 	}
 	delete(c.entries, oldestKey)
+}
+
+type memberKey struct{ guild, user snowflake.ID }
+
+// Noter is a Session that can be told about a member the gateway already delivered.
+type Noter interface {
+	Note(guildID snowflake.ID, m discord.Member)
+}
+
+// Note records m as guildID's member without asking Discord, from a message or an interaction
+// that carried it. disgo keeps no member cache without the privileged members intent, so this
+// is what stands in for one: the people a leaderboard or a reply names are
+// the people who have just been talking, and every one of them arrived with a member attached.
+// m.User must be set; a message's member does not carry it, so the caller fills it from the
+// author.
+func (c *cachedSession) Note(guildID snowflake.ID, m discord.Member) {
+	if m.User.ID == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := memberKey{guildID, m.User.ID}
+	if _, ok := c.entries[key]; !ok {
+		c.evictIfFull()
+	}
+	c.entries[key] = memberEntry{member: &m, at: c.now()}
 }
 
 // CacheHits reports how many requests a cached Session avoided, or 0 for one that is not

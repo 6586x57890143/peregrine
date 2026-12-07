@@ -6,7 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/storage"
 	"github.com/6586x57890143/peregrine/internal/wordgame"
@@ -18,30 +19,29 @@ import (
 // WHOSE board they are. Everything else about the leaderboard is already pinned in games_test.
 
 // boardInteraction builds a /leaderboard invocation.
-func boardInteraction(userID, guildID string, sc scope) *discordgo.Interaction {
-	i := &discordgo.Interaction{
-		Type:      discordgo.InteractionApplicationCommand,
+func boardInteraction(userID, guildID string, sc scope) *discordguard.Interaction {
+	u := user(userID)
+	return &discordguard.Interaction{
+		Type:      discord.InteractionTypeApplicationCommand,
 		ChannelID: "c1",
 		GuildID:   guildID,
-		Member:    &discordgo.Member{User: &discordgo.User{ID: userID}},
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name: boardCommandName,
-			Options: []*discordgo.ApplicationCommandInteractionDataOption{{
-				Name: optScope, Type: discordgo.ApplicationCommandOptionString, Value: string(sc),
-			}},
-		},
+		User:      u,
+		Member:    &discord.Member{User: u},
+		Command:   boardCommandName,
+		Options:   options([]opt{strOpt(optScope, string(sc))}),
 	}
-	return i
 }
 
 // press builds a button press on a board.
-func press(userID, guildID, customID string) *discordgo.Interaction {
-	return &discordgo.Interaction{
-		Type:      discordgo.InteractionMessageComponent,
+func press(userID, guildID, customID string) *discordguard.Interaction {
+	u := user(userID)
+	return &discordguard.Interaction{
+		Type:      discord.InteractionTypeComponent,
 		ChannelID: "c1",
 		GuildID:   guildID,
-		Member:    &discordgo.Member{User: &discordgo.User{ID: userID}},
-		Data:      discordgo.MessageComponentInteractionData{CustomID: customID},
+		User:      u,
+		Member:    &discord.Member{User: u},
+		CustomID:  customID,
 	}
 }
 
@@ -53,7 +53,7 @@ func fillBoard(t *testing.T, s *Service, guildID string, n int) {
 		t.Fatalf("no board for guild %s", guildID)
 	}
 	for i := range n {
-		id := snowflake(4000 + i)
+		id := flake(4000 + i)
 		for range n - i {
 			board.AddWin(id, "player", time.Second, 1)
 		}
@@ -66,8 +66,8 @@ func TestALocalBoardCountsOnlyThisServer(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	s.members = &countingMembers{seen: map[string]int{}}
 
-	here := snowflake(700)
-	elsewhere := snowflake(800)
+	here := flake(700)
+	elsewhere := flake(800)
 	s.board(testGuild).AddWin(here, "here", time.Second, 5)
 	s.board(otherGuild).AddWin(elsewhere, "elsewhere", time.Second, 5)
 
@@ -94,8 +94,8 @@ func TestAGlobalBoardSumsEveryServer(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	s.members = &countingMembers{seen: map[string]int{}}
 
-	here := snowflake(700)
-	elsewhere := snowflake(800)
+	here := flake(700)
+	elsewhere := flake(800)
 	s.board(testGuild).AddWin(here, "here", time.Second, 5)
 	s.board(otherGuild).AddWin(elsewhere, "elsewhere", time.Second, 9)
 
@@ -126,9 +126,9 @@ func TestAGlobalBoardSumsEveryServer(t *testing.T) {
 func TestTheBoardIsPublicAndItsFailuresAreNot(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	s.members = &countingMembers{seen: map[string]int{}}
-	s.board(testGuild).AddWin(snowflake(700), "here", time.Second, 5)
+	s.board(testGuild).AddWin(flake(700), "here", time.Second, 5)
 
-	s.handleLeaderboard(boardInteraction(snowflake(700), testGuild, scopeLocal))
+	s.handleLeaderboard(boardInteraction(flake(700), testGuild, scopeLocal))
 	replies := guard.responded()
 	if len(replies) != 1 {
 		t.Fatalf("responses = %v, want one: an interaction that never answers shows the caller "+
@@ -138,7 +138,7 @@ func TestTheBoardIsPublicAndItsFailuresAreNot(t *testing.T) {
 		t.Error("the board was ephemeral, so only the person who asked can see the scores")
 	}
 
-	dm := boardInteraction(snowflake(700), "", scopeLocal)
+	dm := boardInteraction(flake(700), "", scopeLocal)
 	s.handleLeaderboard(dm)
 	replies = guard.responded()
 	if len(replies) != 2 || !replies[1].ephemeral {
@@ -155,7 +155,7 @@ func TestAPressPagesTheBoardInPlace(t *testing.T) {
 	s.members = &countingMembers{seen: map[string]int{}}
 	fillBoard(t, s, testGuild, 25)
 
-	s.handleBoardButton(press(snowflake(700), testGuild, buttonID(scopeLocal, 2)))
+	s.handleBoardButton(press(flake(700), testGuild, buttonID(scopeLocal, 2)))
 
 	if guard.updates != 1 {
 		t.Fatalf("component responses = %d, want 1: a press must replace the board rather "+
@@ -187,9 +187,9 @@ func TestAPressRendersForWhoeverPressed(t *testing.T) {
 	s.members = &countingMembers{seen: map[string]int{}}
 	fillBoard(t, s, testGuild, 25)
 
-	// snowflake(4020) is 21st, so they are off page one and their own row rides under the
+	// flake(4020) is 21st, so they are off page one and their own row rides under the
 	// divider. Nobody ran a command here at all: the press is the whole interaction.
-	presser := snowflake(4020)
+	presser := flake(4020)
 	s.handleBoardButton(press(presser, testGuild, buttonID(scopeLocal, 1)))
 
 	embeds := guard.posted()
@@ -210,25 +210,25 @@ func TestButtonsAppearOnlyWhenThereIsSomewhereToGo(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	s.members = &countingMembers{seen: map[string]int{}}
 
-	s.board(testGuild).AddWin(snowflake(700), "here", time.Second, 5)
-	s.postLeaderboard(testGuild, "c1", snowflake(700))
+	s.board(testGuild).AddWin(flake(700), "here", time.Second, 5)
+	s.postLeaderboard(testGuild, "c1", flake(700))
 	if row := guard.lastComponents(); len(row) != 0 {
 		t.Errorf("a one-page board carried buttons: %v", row)
 	}
 
 	fillBoard(t, s, testGuild, 25)
-	s.postLeaderboard(testGuild, "c1", snowflake(700))
+	s.postLeaderboard(testGuild, "c1", flake(700))
 
 	row := guard.lastComponents()
 	if len(row) != 1 {
 		t.Fatalf("a three-page board carried %d component rows, want 1", len(row))
 	}
-	actions, ok := row[0].(discordgo.ActionsRow)
+	actions, ok := row[0].(discord.ActionRowComponent)
 	if !ok || len(actions.Components) != 2 {
 		t.Fatalf("the row is not two buttons: %#v", row[0])
 	}
-	prev, _ := actions.Components[0].(discordgo.Button)
-	next, _ := actions.Components[1].(discordgo.Button)
+	prev, _ := actions.Components[0].(discord.ButtonComponent)
+	next, _ := actions.Components[1].(discord.ButtonComponent)
 	if !prev.Disabled {
 		t.Error("prev is live on page one, so a press would ask for page zero")
 	}
@@ -265,20 +265,13 @@ func TestAPressCarriesItsOwnStateAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestAPressOnAnotherApplicationsComponentIsIgnored, end to end through the dispatcher's entry
-// point, because the panic this guards against was in the payload decode rather than in the
-// parse: discordgo's MessageComponentData type-ASSERTS, so an interaction whose type and data
-// disagree took the goroutine down.
+// TestAPressOnAnotherApplicationsComponentIsIgnored, through the router. A payload whose type
+// and data disagree is discordguard.FromDiscord's to survive, and is tested there.
 func TestAPressOnAnotherApplicationsComponentIsIgnored(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 
-	mismatched := press(snowflake(700), testGuild, "lb:local:2")
-	mismatched.Data = discordgo.ApplicationCommandInteractionData{Name: commandName}
-	s.onInteraction(nil, &discordgo.InteractionCreate{Interaction: mismatched})
-
-	s.onInteraction(nil, &discordgo.InteractionCreate{
-		Interaction: press(snowflake(700), testGuild, "somebodyelse:1"),
-	})
+	s.route(press(flake(700), testGuild, ""))
+	s.route(press(flake(700), testGuild, "somebodyelse:1"))
 
 	if got := guard.responded(); len(got) != 0 {
 		t.Errorf("answered a component that was not ours: %v", got)
@@ -295,21 +288,21 @@ func TestAPressOnAnotherApplicationsComponentIsIgnored(t *testing.T) {
 func TestTheGoldColumnAppearsOnlyWhenSomebodyHasGold(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	s.members = &countingMembers{seen: map[string]int{}}
-	s.board(testGuild).AddWin(snowflake(700), "here", time.Second, 5)
+	s.board(testGuild).AddWin(flake(700), "here", time.Second, 5)
 
-	s.postLeaderboard(testGuild, "c1", snowflake(700))
+	s.postLeaderboard(testGuild, "c1", flake(700))
 	if fields := guard.posted()[0].Fields; len(fields) != 2 {
 		t.Fatalf("a board with no gold has %d columns, want 2", len(fields))
 	}
 
-	payWallet(t, s, testGuild, snowflake(701), 5600)
-	s.postLeaderboard(testGuild, "c1", snowflake(700))
+	payWallet(t, s, testGuild, flake(701), 5600)
+	s.postLeaderboard(testGuild, "c1", flake(700))
 	fields := guard.posted()[1].Fields
-	if len(fields) != 3 || fields[2].Name != "wheel · gold (all time)" || !fields[2].Inline {
+	if len(fields) != 3 || fields[2].Name != "wheel · gold (all time)" || fields[2].Inline == nil || !*fields[2].Inline {
 		t.Fatalf("fields %+v", fields)
 	}
 	// Three columns narrow every name, because three 16-rune names side by side wrap.
-	narrow := wordgame.TruncateRunes("user-"+snowflake(701), nameWidthNarrow)
+	narrow := wordgame.TruncateRunes("user-"+flake(701), nameWidthNarrow)
 	if !strings.Contains(fields[2].Value, "**"+narrow+"**") || !strings.Contains(fields[2].Value, "5,600") {
 		t.Errorf("gold column:\n%s", fields[2].Value)
 	}
@@ -318,7 +311,7 @@ func TestTheGoldColumnAppearsOnlyWhenSomebodyHasGold(t *testing.T) {
 		t.Errorf("the viewer's missing row is not explained:\n%s", fields[2].Value)
 	}
 	// A gold-only player is not on the scramble board.
-	if strings.Contains(fields[0].Value, "user-"+snowflake(701)) {
+	if strings.Contains(fields[0].Value, "user-"+flake(701)) {
 		t.Errorf("a gold-only player is ranked for scramble points:\n%s", fields[0].Value)
 	}
 }
@@ -327,7 +320,7 @@ func TestAGlobalBoardSumsGold(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	s.members = &countingMembers{seen: map[string]int{}}
 
-	who := snowflake(700)
+	who := flake(700)
 	payWallet(t, s, testGuild, who, 1000)
 	payWallet(t, s, otherGuild, who, 2500)
 
@@ -348,9 +341,9 @@ func TestPagesCoverTheLongestOfThreeColumns(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	s.members = &countingMembers{seen: map[string]int{}}
 	for i := range 25 {
-		payWallet(t, s, testGuild, snowflake(5000+i), 100*(i+1))
+		payWallet(t, s, testGuild, flake(5000+i), 100*(i+1))
 	}
-	s.postLeaderboard(testGuild, "c1", snowflake(700))
+	s.postLeaderboard(testGuild, "c1", flake(700))
 	if !strings.Contains(guard.posted()[0].Description, "page 1/3") {
 		t.Errorf("subtext %q", guard.posted()[0].Description)
 	}
@@ -363,8 +356,8 @@ func TestPagesCoverTheLongestOfThreeColumns(t *testing.T) {
 func TestTheGoldColumnSurvivesTheWeeklyReset(t *testing.T) {
 	s, guard, _, _ := fixture(t, enabled())
 	s.members = &countingMembers{seen: map[string]int{}}
-	payWallet(t, s, testGuild, snowflake(701), 5600)
-	s.board(testGuild).AddGold(snowflake(701), "rich", 5600)
+	payWallet(t, s, testGuild, flake(701), 5600)
+	s.board(testGuild).AddGold(flake(701), "rich", 5600)
 	if !s.board(testGuild).MaybeReset(time.Now().AddDate(0, 0, 8)) {
 		t.Fatal("the weekly board did not reset")
 	}
@@ -372,7 +365,7 @@ func TestTheGoldColumnSurvivesTheWeeklyReset(t *testing.T) {
 		t.Fatal("weekly gold survived the reset")
 	}
 
-	s.postLeaderboard(testGuild, "c1", snowflake(700))
+	s.postLeaderboard(testGuild, "c1", flake(700))
 	if fields := guard.posted()[0].Fields; len(fields) != 3 || !strings.Contains(fields[2].Value, "5,600") {
 		t.Fatalf("gold after a weekly reset: %+v", fields)
 	}

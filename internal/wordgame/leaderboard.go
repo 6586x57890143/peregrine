@@ -581,7 +581,7 @@ func (l *Leaderboard) UnmarshalJSON(b []byte) error {
 // They are deleted rather than kept alongside the embed, because a second renderer nobody
 // calls is the shape this repo keeps finding dead (findings 34 and 37 in the seed ladder, the
 // duplicate index in finding 28). Rendering lives in internal/plugins/games now, which is the
-// package that may import discordgo; what this package owns is the RANKING, which needs no
+// package that may import disgo; what this package owns is the RANKING, which needs no
 // Discord at all and is what Rank and Board above are.
 //
 // The layout was also actively worse on the device most people read it on. A fenced code block

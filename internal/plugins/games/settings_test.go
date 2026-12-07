@@ -1,12 +1,14 @@
 package games
 
 import (
-	"github.com/6586x57890143/peregrine/internal/storage"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/6586x57890143/peregrine/internal/storage"
+
+	"github.com/disgoorg/disgo/discord"
 )
 
 // /wordgame-config, M30. The tests here are about the three things that make a stored setting
@@ -14,41 +16,25 @@ import (
 // and the command that changes it has to work in a channel the setting itself excludes.
 
 // configInteraction builds a /wordgame-config invocation from an administrator in a channel.
-func configInteraction(channelID string, opts ...*discordgo.ApplicationCommandInteractionDataOption) *discordgo.Interaction {
-	return &discordgo.Interaction{
-		Type:      discordgo.InteractionApplicationCommand,
-		ChannelID: channelID,
-		GuildID:   testGuild,
-		Member: &discordgo.Member{
-			User:        &discordgo.User{ID: snowflake(1)},
-			Permissions: discordgo.PermissionAdministrator,
-		},
-		Data: discordgo.ApplicationCommandInteractionData{
-			Name:    configCommandName,
-			Options: opts,
-		},
+func configInteraction(channelID string, opts ...opt) *discordguard.Interaction {
+	u := user(flake(1))
+	return &discordguard.Interaction{
+		Type:        discord.InteractionTypeApplicationCommand,
+		ChannelID:   channelID,
+		GuildID:     testGuild,
+		User:        u,
+		Member:      &discord.Member{User: u},
+		Permissions: discord.PermissionAdministrator,
+		Command:     configCommandName,
+		Options:     options(opts),
 	}
 }
 
-func strOpt(name, v string) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: name, Type: discordgo.ApplicationCommandOptionString, Value: v,
-	}
-}
+func strOpt(name, v string) opt { return opt{name, discordguard.Option{String: v}} }
 
-// A JSON number arrives as a float64, which is what IntValue converts, so building it as one is
-// the difference between testing the parse and testing a value the gateway would never produce.
-func intOpt(name string, n int) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: name, Type: discordgo.ApplicationCommandOptionInteger, Value: float64(n),
-	}
-}
+func intOpt(name string, n int) opt { return opt{name, discordguard.Option{Int: n}} }
 
-func boolOpt(name string, v bool) *discordgo.ApplicationCommandInteractionDataOption {
-	return &discordgo.ApplicationCommandInteractionDataOption{
-		Name: name, Type: discordgo.ApplicationCommandOptionBoolean, Value: v,
-	}
-}
+func boolOpt(name string, v bool) opt { return opt{name, discordguard.Option{Bool: v}} }
 
 // TestBindingAChannelRestrictsGames is the feature: an operator types the command where they want
 // puzzles and the activity trigger stops firing everywhere else, with no .env edit and no deploy.
@@ -152,7 +138,7 @@ func TestAnOutOfRangeIntervalIsClamped(t *testing.T) {
 // would start a puzzle, which at the default tick is one every five seconds.
 func TestIntervalModeWaitsOutItsPeriod(t *testing.T) {
 	s, guard, _, tracker := fixture(t, enabled())
-	tracker.Note(testGuild, "c1", snowflake(2))
+	tracker.Note(testGuild, "c1", flake(2))
 
 	s.handleConfig(configInteraction("c1",
 		strOpt(optMode, string(ModeInterval)), intOpt(optInterval, 20)))
@@ -174,7 +160,7 @@ func TestIntervalModeWaitsOutItsPeriod(t *testing.T) {
 // thing standing between an activity-mode server and a puzzle every sweep.
 func TestActivityModeDoesNotPostOnTheInterval(t *testing.T) {
 	s, guard, _, tracker := fixture(t, enabled())
-	tracker.Note(testGuild, "c1", snowflake(2))
+	tracker.Note(testGuild, "c1", flake(2))
 
 	setInterval(t, s, time.Now().Add(-24*time.Hour))
 	s.maybeInterval()

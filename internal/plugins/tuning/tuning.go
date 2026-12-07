@@ -36,7 +36,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/events"
 
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/generate"
@@ -160,7 +161,7 @@ type Service struct {
 	drain       sync.WaitGroup
 	loops       sync.WaitGroup
 	cancelLoops context.CancelFunc
-	session     *discordgo.Session
+	session     *bot.Client
 }
 
 // observation is one sent reply being watched.
@@ -177,7 +178,7 @@ type observation struct {
 
 // New builds the service. A zero Dir means the feature is off and every entry point becomes
 // a cheap no-op rather than a nil dereference.
-func New(session *discordgo.Session, opts Options) *Service {
+func New(session *bot.Client, opts Options) *Service {
 	opts = opts.withDefaults()
 	return &Service{
 		session:   session,
@@ -196,7 +197,7 @@ func (s *Service) Enabled() bool { return s.opts.Dir != "" }
 // Init opens the file and arms the reaction handler.
 //
 // The handler is registered HERE rather than in Start, and that placement is the same rule
-// the reactor follows: discordgo begins dispatching inside session.Open, which happens
+// the reactor follows: disgo begins dispatching inside OpenGateway, which happens
 // between Init and Start, so a handler armed in Start silently drops everything that
 // arrived in that window.
 //
@@ -227,7 +228,7 @@ func (s *Service) Init(deps core.Deps) error {
 	s.queue = make(chan tuning.Record, s.opts.QueueSize)
 
 	if s.session != nil {
-		s.session.AddHandler(s.onReaction)
+		s.session.AddEventListeners(bot.NewListenerFunc(s.onReaction))
 	}
 
 	s.logger.Info("the tuning export is on",
@@ -457,17 +458,17 @@ func (s *Service) Snapshot(st storage.Status, queueDropped, learnRejected, emitR
 // onReaction counts a reaction on a message being watched.
 //
 // Through the dispatcher like every other gateway event. A moderator reacting to a raid, or
-// a popular message collecting a burst, arrives as many events on many discordgo goroutines,
+// a popular message collecting a burst, arrives as many events on many gateway goroutines,
 // and taking this package's mutex on each of them directly would put an unbounded number of
 // them in line for it.
 //
 // A reaction on a message nobody is watching is a map miss and costs nothing, which is what
 // makes it safe to observe every reaction in the guild.
-func (s *Service) onReaction(_ *discordgo.Session, m *discordgo.MessageReactionAdd) {
-	if !s.Enabled() || m == nil || m.MessageID == "" {
+func (s *Service) onReaction(m *events.GuildMessageReactionAdd) {
+	if !s.Enabled() || m == nil || m.GenericGuildMessageReaction == nil || m.MessageID == 0 {
 		return
 	}
-	messageID, userID := m.MessageID, m.UserID
+	messageID, userID := m.MessageID.String(), m.UserID.String()
 	if !s.dispatcher.Submit(func(context.Context) { s.noteReaction(messageID, userID) }) {
 		// Not worth a log line per dropped reaction: the dispatcher already counts drops
 		// and health reports them, and a reaction lost from a telemetry sample is the least
