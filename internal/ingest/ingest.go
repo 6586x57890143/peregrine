@@ -49,21 +49,24 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 	"golang.org/x/sync/errgroup"
 
 	chans "github.com/6586x57890143/peregrine/internal/channels"
 )
 
-// Session is the slice of discordgo this package reads. *discordgo.Session satisfies it.
+// Session is the slice of disgo's REST client this package reads. rest.Rest satisfies it.
 //
 // Read-only by construction: there is no send method here, so an ingest pass cannot post
 // even by accident. That is not a hypothetical concern, because this package walks
 // channels the bot may have no business speaking in.
 type Session interface {
-	UserGuilds(limit int, beforeID, afterID string, withCounts bool, options ...discordgo.RequestOption) ([]*discordgo.UserGuild, error)
-	GuildChannels(guildID string, options ...discordgo.RequestOption) ([]*discordgo.Channel, error)
-	ChannelMessages(channelID string, limit int, beforeID, afterID, aroundID string, options ...discordgo.RequestOption) ([]*discordgo.Message, error)
+	// GetCurrentUserGuilds with an empty bearer token asks as the bot.
+	GetCurrentUserGuilds(bearerToken string, before, after snowflake.ID, limit, shard int, withCounts bool, opts ...rest.RequestOpt) ([]discord.OAuth2Guild, error)
+	GetGuildChannels(guildID snowflake.ID, opts ...rest.RequestOpt) ([]discord.GuildChannel, error)
+	GetMessages(channelID, around, before, after snowflake.ID, limit int, opts ...rest.RequestOpt) ([]discord.Message, error)
 }
 
 // Cursors is the high-water mark store. A corpus satisfies it through a small adapter in the
@@ -87,7 +90,7 @@ type Cursors interface {
 // reason to abandon a channel, and the commonest cause is content the safety gate
 // refused, which is a success from the gate's point of view.
 type Learner interface {
-	Learn(m *discordgo.Message, guildID string) error
+	Learn(m discord.Message, guildID string) error
 }
 
 // Options are the tunables. Zero values get sane defaults so a caller cannot
@@ -189,7 +192,7 @@ type Stats struct {
 func (in *Ingester) Run(ctx context.Context) (Stats, error) {
 	start := time.Now()
 
-	guilds, err := in.session.UserGuilds(100, "", "", false)
+	guilds, err := in.session.GetCurrentUserGuilds("", 0, 0, 200, 0, false)
 	if err != nil {
 		return Stats{}, fmt.Errorf("fetch guilds: %w", err)
 	}
@@ -199,16 +202,13 @@ func (in *Ingester) Run(ctx context.Context) (Stats, error) {
 	g.SetLimit(in.opts.GuildConcurrency)
 
 	if in.opts.OnlyGuild != "" {
-		guilds = slices.DeleteFunc(guilds, func(g *discordgo.UserGuild) bool {
-			return g == nil || g.ID != in.opts.OnlyGuild
+		guilds = slices.DeleteFunc(guilds, func(g discord.OAuth2Guild) bool {
+			return g.ID.String() != in.opts.OnlyGuild
 		})
 	}
 
 	for _, guild := range guilds {
-		if guild == nil {
-			continue
-		}
-		gid, gname := guild.ID, guild.Name
+		gid, gname := guild.ID.String(), guild.Name
 		g.Go(func() error {
 			// The error is swallowed on purpose: errgroup would cancel every other
 			// guild on the first failure, and a guild the bot cannot read is not a
@@ -239,7 +239,12 @@ func (in *Ingester) Run(ctx context.Context) (Stats, error) {
 // unnecessary: a channel with nothing after its mark returns one empty page and costs one
 // call, which is cheaper than the count ever was and needs no second pass.
 func (in *Ingester) guild(ctx context.Context, guildID, guildName string) Stats {
-	channels, err := in.session.GuildChannels(guildID)
+	gsf, err := snowflake.Parse(guildID)
+	if err != nil {
+		in.log.Warn("guild id is not a snowflake", "guild", guildID)
+		return Stats{}
+	}
+	channels, err := in.session.GetGuildChannels(gsf)
 	if err != nil {
 		if !forbidden(err) {
 			in.log.Warn("fetch channels failed", "guild", guildName, "err", err)
@@ -252,17 +257,17 @@ func (in *Ingester) guild(ctx context.Context, guildID, guildName string) Stats 
 	g.SetLimit(in.opts.ChannelConcurrency)
 
 	for _, ch := range channels {
-		if ch == nil || ch.Type != discordgo.ChannelTypeGuildText {
+		text, ok := ch.(discord.GuildTextChannel)
+		if !ok {
 			continue
 		}
 		// What only some could read, or NSFW, is not learned. Nor read: asking
 		// is a refused request when the bot can't see it either.
-		if ch.NSFW || chans.Hidden(ch, nil) {
+		if text.NSFW() || chans.Hidden(text, nil) {
 			continue
 		}
-		channel := ch
 		g.Go(func() error {
-			s := in.channel(gctx, channel, guildID)
+			s := in.channel(gctx, text, guildID)
 			total.add(s)
 			return nil
 		})
@@ -275,18 +280,19 @@ func (in *Ingester) guild(ctx context.Context, guildID, guildName string) Stats 
 }
 
 // channel reads everything after a channel's cursor and learns it.
-func (in *Ingester) channel(ctx context.Context, ch *discordgo.Channel, guildID string) Stats {
+func (in *Ingester) channel(ctx context.Context, ch discord.GuildTextChannel, guildID string) Stats {
 	var st Stats
+	chID := ch.ID().String()
 	in.mu.Lock()
-	until, shut := in.shut[ch.ID]
+	until, shut := in.shut[chID]
 	in.mu.Unlock()
 	if shut && time.Now().Before(until) {
 		return st
 	}
 
-	after, err := in.cursors.Cursor(guildID, ch.ID)
+	after, err := in.cursors.Cursor(guildID, chID)
 	if err != nil {
-		in.log.Warn("read cursor failed", "channel", ch.Name, "err", err)
+		in.log.Warn("read cursor failed", "channel", ch.Name(), "err", err)
 		return st
 	}
 	bootstrapped := after == ""
@@ -303,7 +309,7 @@ func (in *Ingester) channel(ctx context.Context, ch *discordgo.Channel, guildID 
 
 	for {
 		if ctx.Err() != nil {
-			in.log.Debug("channel ingest stopped by shutdown", "channel", ch.Name)
+			in.log.Debug("channel ingest stopped by shutdown", "channel", ch.Name())
 			break
 		}
 
@@ -311,17 +317,26 @@ func (in *Ingester) channel(ctx context.Context, ch *discordgo.Channel, guildID 
 		// newest-first within the page regardless. Both facts matter: the loop advances
 		// `after` to the newest of the batch, and the batch is reversed before learning
 		// so a channel is learned in the order it was said.
-		batch, err := in.session.ChannelMessages(ch.ID, in.opts.PageSize, "", after, "")
+		afterID, perr := snowflake.Parse(after)
+		if perr != nil {
+			in.log.Warn("cursor is not a snowflake", "channel", ch.Name(), "cursor", after)
+			st.Errors++
+			break
+		}
+		// disgo leaves a zero after out of the request, which Discord reads as "the newest
+		// page": a lookback clamped to the epoch would then read the end of the channel, not
+		// its start. One is the smallest ID that is still sent.
+		batch, err := in.session.GetMessages(ch.ID(), 0, 0, max(afterID, 1), in.opts.PageSize)
 		if err != nil {
 			if forbidden(err) {
 				in.mu.Lock()
 				if in.shut == nil {
 					in.shut = map[string]time.Time{}
 				}
-				in.shut[ch.ID] = time.Now().Add(shutFor)
+				in.shut[chID] = time.Now().Add(shutFor)
 				in.mu.Unlock()
 			} else {
-				in.log.Warn("fetch messages failed", "channel", ch.Name, "err", err)
+				in.log.Warn("fetch messages failed", "channel", ch.Name(), "err", err)
 				st.Errors++
 			}
 			break
@@ -337,14 +352,14 @@ func (in *Ingester) channel(ctx context.Context, ch *discordgo.Channel, guildID 
 
 		reachedBound := false
 		for _, m := range reversed(batch) {
-			if m.Author == nil || m.Author.Bot || m.Timestamp.IsZero() {
+			if m.Author.ID == 0 || m.Author.Bot || m.WebhookID != nil || m.CreatedAt.IsZero() {
 				st.Skipped++
 				continue
 			}
 			// The Until bound, checked per message rather than per page because a page
 			// straddles it. Everything from here on is newer than the bound and belongs to
 			// whoever set it, so stop without advancing the mark past this point.
-			if !in.opts.Until.IsZero() && !m.Timestamp.Before(in.opts.Until) {
+			if !in.opts.Until.IsZero() && !m.CreatedAt.Before(in.opts.Until) {
 				reachedBound = true
 				break
 			}
@@ -353,7 +368,7 @@ func (in *Ingester) channel(ctx context.Context, ch *discordgo.Channel, guildID 
 				continue
 			}
 			st.Learned++
-			newest = m.ID
+			newest = m.ID.String()
 		}
 
 		if reachedBound {
@@ -378,13 +393,13 @@ func (in *Ingester) channel(ctx context.Context, ch *discordgo.Channel, guildID 
 	// A page of bot messages is progress: leaving the mark behind would mean re-reading
 	// them on every pass forever, which is the shape of the bug this replaces.
 	if newest != "" {
-		if err := in.cursors.SetCursor(guildID, ch.ID, newest); err != nil {
-			in.log.Warn("advance cursor failed", "channel", ch.Name, "err", err)
+		if err := in.cursors.SetCursor(guildID, chID, newest); err != nil {
+			in.log.Warn("advance cursor failed", "channel", ch.Name(), "err", err)
 		}
 	}
 
 	if st.Learned > 0 || st.Errors > 0 {
-		in.log.Info("channel ingested", "channel", ch.Name,
+		in.log.Info("channel ingested", "channel", ch.Name(),
 			"learned", st.Learned, "skipped", st.Skipped, "errors", st.Errors,
 			"bootstrap", bootstrapped)
 	}
@@ -421,7 +436,7 @@ func SnowflakeAt(t time.Time) string {
 // state of most channels in most guilds, and warning about each one on every pass buries
 // the failures that matter.
 func forbidden(err error) bool {
-	var restErr *discordgo.RESTError
+	var restErr *rest.Error
 	if errors.As(err, &restErr) && restErr.Response != nil {
 		return restErr.Response.StatusCode == http.StatusForbidden ||
 			restErr.Response.StatusCode == http.StatusNotFound
@@ -429,32 +444,19 @@ func forbidden(err error) bool {
 	return false
 }
 
-// newestID returns the largest snowflake in a batch.
+// newestID returns the largest snowflake in a batch, or "" for none.
 //
-// Compared as numbers via length-then-lexicographic rather than trusting the order
-// Discord returned, because the cursor must never move backwards and a wrong answer here
-// would rewind it. Length first because these are decimal strings: "9999" is shorter than
-// "10000" but smaller, so a plain string comparison gets it wrong exactly the way the old
-// history keys did (finding 10).
-func newestID(batch []*discordgo.Message) string {
-	best := ""
+// Compared as numbers rather than trusting the order Discord returned, because the cursor
+// must never move backwards and a wrong answer here would rewind it.
+func newestID(batch []discord.Message) string {
+	var best snowflake.ID
 	for _, m := range batch {
-		if m == nil || m.ID == "" {
-			continue
-		}
-		if best == "" || snowflakeLess(best, m.ID) {
-			best = m.ID
-		}
+		best = max(best, m.ID)
 	}
-	return best
-}
-
-// snowflakeLess reports whether a is chronologically before b.
-func snowflakeLess(a, b string) bool {
-	if len(a) != len(b) {
-		return len(a) < len(b)
+	if best == 0 {
+		return ""
 	}
-	return a < b
+	return best.String()
 }
 
 // reversed returns the batch oldest-first.
@@ -463,18 +465,18 @@ func snowflakeLess(a, b string) bool {
 // learned per message so the order between messages does not change what is stored, but
 // the cursor and the log both read as nonsense if a channel is processed backwards, and a
 // future per-channel context window would be silently wrong.
-func reversed(batch []*discordgo.Message) []*discordgo.Message {
-	out := make([]*discordgo.Message, len(batch))
+func reversed(batch []discord.Message) []discord.Message {
+	out := make([]discord.Message, len(batch))
 	for i, m := range batch {
 		out[len(batch)-1-i] = m
 	}
 	return out
 }
 
-func countedChannels(channels []*discordgo.Channel) int {
+func countedChannels(channels []discord.GuildChannel) int {
 	n := 0
 	for _, ch := range channels {
-		if ch != nil && ch.Type == discordgo.ChannelTypeGuildText {
+		if _, ok := ch.(discord.GuildTextChannel); ok {
 			n++
 		}
 	}

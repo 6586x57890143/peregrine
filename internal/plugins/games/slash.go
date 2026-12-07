@@ -10,7 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/6586x57890143/peregrine/internal/names"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/wordgame"
 )
@@ -122,51 +126,39 @@ const (
 // the slash form only when games are on would have made the two disagree. The other direction is
 // the knob-wired-to-nothing shape: a /game wordgame visible in every client for a feature that is off
 // is a command whose only possible answer is a refusal.
-func definitions(wordGames, wheelOn bool) []*discordgo.ApplicationCommand {
-	defs := []*discordgo.ApplicationCommand{{
+func definitions(wordGames, wheelOn bool) []discord.ApplicationCommandCreate {
+	guildOnly := []discord.InteractionContextType{discord.InteractionContextTypeGuild}
+	defs := []discord.ApplicationCommandCreate{discord.SlashCommandCreate{
 		Name:        boardCommandName,
 		Description: "Show this week's leaderboard",
-		Options: []*discordgo.ApplicationCommandOption{
-			{
-				Type: discordgo.ApplicationCommandOptionString,
-				Name: optScope,
-				// Local is the default, so the option is optional and an empty value means
-				// this server: that is who the person asking is playing with, and a global
-				// board answered by default would rank them against strangers.
+		Contexts:    guildOnly,
+		Options: []discord.ApplicationCommandOption{
+			discord.ApplicationCommandOptionString{
+				Name:        optScope,
 				Description: "This server, or every server the bot is in",
-				Required:    false,
-				Choices: []*discordgo.ApplicationCommandOptionChoice{
+				Choices: []discord.ApplicationCommandOptionChoiceString{
 					{Name: "this server", Value: string(scopeLocal)},
 					{Name: "every server", Value: string(scopeGlobal)},
 				},
 			},
 		},
 	}}
-	// /wallet, filtered for the reason /game wordgame is: a wheel command in every client
-	// for a feature that is off, or whose puzzles failed to load, is a command whose only
-	// answer is a refusal.
 	if wheelOn {
-		defs = append(defs, &discordgo.ApplicationCommand{
+		defs = append(defs, discord.SlashCommandCreate{
 			Name:        walletCommandName,
 			Description: "Your lifetime gold in this server, and this week's",
+			Contexts:    guildOnly,
 		})
 	}
 	if !wordGames && !wheelOn {
 		return defs
 	}
-	// The config command is registered for EITHER game, because it owns the wheel's channel
-	// binding too: gating it on word games alone would leave a wheel-only server with no way
-	// to say where the wheel may run.
-	//
-	// /game carries only the subcommands whose game is on, for the reason the whole command
-	// is filtered: a subcommand for a feature that is off can only ever answer with a refusal.
-	game := &discordgo.ApplicationCommand{Name: commandName, Description: "Start a game"}
+	game := discord.SlashCommandCreate{Name: commandName, Description: "Start a game", Contexts: guildOnly}
 	if wordGames {
 		game.Options = append(game.Options, wordgameSubcommand())
 	}
 	if wheelOn {
-		game.Options = append(game.Options, &discordgo.ApplicationCommandOption{
-			Type:        discordgo.ApplicationCommandOptionSubCommand,
+		game.Options = append(game.Options, discord.ApplicationCommandOptionSubCommand{
 			Name:        wheelCommandName,
 			Description: "Open a Wheel of Fortune lobby in this channel",
 		})
@@ -174,125 +166,99 @@ func definitions(wordGames, wheelOn bool) []*discordgo.ApplicationCommand {
 	return append(defs, game, configCommand())
 }
 
-func wordgameSubcommand() *discordgo.ApplicationCommandOption {
-	return &discordgo.ApplicationCommandOption{
-		Type:        discordgo.ApplicationCommandOptionSubCommand,
+func wordgameSubcommand() discord.ApplicationCommandOptionSubCommand {
+	return discord.ApplicationCommandOptionSubCommand{
 		Name:        subWordgame,
 		Description: "Start a word scramble puzzle",
-		Options: []*discordgo.ApplicationCommandOption{
-			{
-				Type:        discordgo.ApplicationCommandOptionString,
+		Options: []discord.ApplicationCommandOption{
+			discord.ApplicationCommandOptionString{
 				Name:        optWord,
 				Description: "Plant a specific word instead of drawing one",
-				Required:    false,
 			},
-			{
-				Type:        discordgo.ApplicationCommandOptionInteger,
+			discord.ApplicationCommandOptionInt{
 				Name:        optCount,
 				Description: "Run a gauntlet of this many puzzles, back to back",
-				Required:    false,
-				// Bounded by Discord as well as by the Manager, so the client refuses an absurd
-				// number before it costs a round trip. The Manager still clamps, because this
-				// bound is a courtesy and that one is the rule.
-				MinValue: ptr(1.0),
-				MaxValue: 50,
+				MinValue:    new(1),
+				MaxValue:    new(50),
 			},
 		},
 	}
 }
 
-func configCommand() *discordgo.ApplicationCommand {
-	return &discordgo.ApplicationCommand{
+func configCommand() discord.SlashCommandCreate {
+	return discord.SlashCommandCreate{
 		Name:        configCommandName,
 		Description: "Show or change where and how games run",
-		Options: []*discordgo.ApplicationCommandOption{
-			{
-				Type:        discordgo.ApplicationCommandOptionString,
+		Contexts:    []discord.InteractionContextType{discord.InteractionContextTypeGuild},
+		Options: []discord.ApplicationCommandOption{
+			discord.ApplicationCommandOptionString{
 				Name:        optChannel,
 				Description: "Bind a game to this channel, unbind it, or allow anywhere",
-				Required:    false,
-				Choices: []*discordgo.ApplicationCommandOptionChoice{
+				Choices: []discord.ApplicationCommandOptionChoiceString{
 					{Name: "bind this channel", Value: channelBind},
 					{Name: "unbind this channel", Value: channelUnbind},
 					{Name: "allow anywhere", Value: channelAnywhere},
 				},
 			},
-			{
-				Type:        discordgo.ApplicationCommandOptionString,
+			discord.ApplicationCommandOptionString{
 				Name:        optGame,
 				Description: "Which game the channel option applies to (default: word scramble)",
-				Required:    false,
-				Choices: []*discordgo.ApplicationCommandOptionChoice{
+				Choices: []discord.ApplicationCommandOptionChoiceString{
 					{Name: "word scramble", Value: gameScramble},
 					{Name: "wheel of fortune", Value: gameWheel},
 				},
 			},
-			{
-				Type:        discordgo.ApplicationCommandOptionString,
+			discord.ApplicationCommandOptionString{
 				Name:        optMode,
 				Description: "Start puzzles when a channel is busy, or on a timer",
-				Required:    false,
-				Choices: []*discordgo.ApplicationCommandOptionChoice{
+				Choices: []discord.ApplicationCommandOptionChoiceString{
 					{Name: "activity", Value: string(ModeActivity)},
 					{Name: "interval", Value: string(ModeInterval)},
 				},
 			},
-			{
-				Type:        discordgo.ApplicationCommandOptionInteger,
+			discord.ApplicationCommandOptionInt{
 				Name:        optInterval,
 				Description: "Minutes between puzzles in interval mode",
-				Required:    false,
-				// Discord's bound is a courtesy so the client refuses an absurd number before it
-				// costs a round trip; clampInterval is the rule, for the same reason the gauntlet
-				// count is bounded in both places.
-				MinValue: ptr(float64(minInterval / time.Minute)),
-				MaxValue: float64(maxInterval / time.Minute),
+				MinValue:    new(int(minInterval / time.Minute)),
+				MaxValue:    new(int(maxInterval / time.Minute)),
 			},
-			{
-				Type:        discordgo.ApplicationCommandOptionBoolean,
+			discord.ApplicationCommandOptionBool{
 				Name:        optReset,
 				Description: "Write the environment's values back over the stored ones",
-				Required:    false,
 			},
-			// Mentionable, which is Discord's own "a role or a member" picker, rather than
-			// separate role and user options with a grant/revoke verb beside each. One native
-			// option type covers both halves of the request and the client validates the
-			// target before it costs a round trip.
-			{
-				Type:        discordgo.ApplicationCommandOptionMentionable,
+			discord.ApplicationCommandOptionMentionable{
 				Name:        optAllow,
 				Description: "Let this role or member start word games",
-				Required:    false,
 			},
-			{
-				Type:        discordgo.ApplicationCommandOptionMentionable,
+			discord.ApplicationCommandOptionMentionable{
 				Name:        optDeny,
 				Description: "Stop this role or member starting word games",
-				Required:    false,
 			},
 		},
 	}
 }
 
-func ptr[T any](v T) *T { return &v }
-
-// registerCommands publishes the command set, once, at Start.
-//
-// Start rather than Init, because it is a REST call and Init runs before the gateway is even
-// open. It is also the first moment the bot's own application ID is knowable.
 func (s *Service) registerCommands() {
-	if s.session == nil || s.session.State == nil || s.session.State.User == nil {
-		log.Println("[WORDGAME] No session identity, so /game was not registered. The bang " +
+	if s.client == nil || s.client.ApplicationID == 0 {
+		log.Println("[WORDGAME] No application identity, so /game was not registered. The bang " +
 			"command still works.")
 		return
 	}
-	s.guard.RegisterCommands(s.session.State.User.ID, definitions(s.opts.Enabled, s.wheelOn()))
+	s.guard.RegisterCommands(s.client.ApplicationID, definitions(s.opts.Enabled, s.wheelOn()))
+}
+
+// users is the REST that resolves a name nobody's member cache has, or nil with no client.
+func (s *Service) users() names.Users {
+	if s.client == nil {
+		return nil
+	}
+	return s.client.Rest
 }
 
 // onInteraction is the gateway handler, registered in Init.
 //
-// Init rather than Start, for the reason chat.Init states about its own handlers: discordgo
-// begins dispatching inside Open, and Open happens between Init and Start, so a handler
+// Init rather than Start, for the reason chat.Init states about its own handlers: disgo
+// begins dispatching inside OpenGateway, which happens between Init and Start, so a handler
 // registered in Start drops everything that arrived in that window.
 //
 // It rejects cheaply and then hands off to the dispatcher, matching tuning.onReaction. The
@@ -300,18 +266,34 @@ func (s *Service) registerCommands() {
 // command sees Discord's own "did not respond" after three seconds. That is worse than for a
 // reaction and still better than growing goroutines without bound: a queue full enough to drop
 // interactions is a bot in trouble, and the drop count is reported.
-func (s *Service) onInteraction(_ *discordgo.Session, ic *discordgo.InteractionCreate) {
-	if ic == nil || ic.Interaction == nil {
+func (s *Service) onInteraction(e *events.InteractionCreate) {
+	if e == nil || e.Interaction == nil {
 		return
 	}
+	i := discordguard.FromDiscord(e.Interaction)
+	// The member rides on every guild interaction; noting it is one map write, and it is what
+	// lets the leaderboard name the people who play without asking Discord.
+	if n, ok := s.members.(names.Noter); ok && i.Member != nil {
+		if g, err := snowflake.Parse(i.GuildID); err == nil {
+			m := *i.Member
+			m.User, m.GuildID = i.User, g
+			n.Note(g, m)
+		}
+	}
+	s.route(i)
+}
+
+// route hands an interaction to its handler. Split from onInteraction so tests drive it with a
+// plain Interaction.
+func (s *Service) route(i *discordguard.Interaction) {
 	var name string
-	var handle func(*discordgo.Interaction)
-	switch ic.Type {
-	case discordgo.InteractionApplicationCommand:
-		name = ic.ApplicationCommandData().Name
+	var handle func(*discordguard.Interaction)
+	switch i.Type {
+	case discord.InteractionTypeApplicationCommand:
+		name = i.Command
 		switch name {
 		case commandName:
-			sub, _ := subcommand(ic.Interaction)
+			sub := i.Sub
 			name += " " + sub
 			switch sub {
 			case subWordgame:
@@ -332,18 +314,18 @@ func (s *Service) onInteraction(_ *discordgo.Session, ic *discordgo.InteractionC
 		default:
 			return
 		}
-	case discordgo.InteractionMessageComponent:
+	case discord.InteractionTypeComponent:
 		// M32's buttons and M35's. Routed on the custom_id prefix, and each handler checks its
 		// own prefix again, so a press on somebody else's message is ignored rather than
 		// answered with the wrong thing.
-		name = componentID(ic.Interaction)
+		name = i.CustomID
 		handle = s.handleBoardButton
 		if strings.HasPrefix(name, wheelPrefix+":") {
 			handle = s.handleWheelButton
 		}
-	case discordgo.InteractionModalSubmit:
+	case discord.InteractionTypeModalSubmit:
 		// Only the wheel opens forms, and its handler ignores an id that is not its own.
-		name, _ = modalText(ic.Interaction)
+		name = i.CustomID
 		handle = s.handleWheelModal
 	default:
 		// Autocomplete is not registered, so anything else is either another application's
@@ -351,7 +333,6 @@ func (s *Service) onInteraction(_ *discordgo.Session, ic *discordgo.InteractionC
 		return
 	}
 
-	i := ic.Interaction
 	if s.dispatcher == nil {
 		// No dispatcher means Init never ran, which cannot happen in production. Handled
 		// inline rather than dropped, so a test does not need one.
@@ -370,7 +351,7 @@ func (s *Service) onInteraction(_ *discordgo.Session, ic *discordgo.InteractionC
 // finding 32: the bot's silence in a channel is a design decision, and a caller unable to tell
 // whether their command worked is a bug. That is the opposite discipline from the bang command,
 // which stays silent on purpose, and the difference is exactly that this answer is private.
-func (s *Service) handleInteraction(i *discordgo.Interaction) {
+func (s *Service) handleInteraction(i *discordguard.Interaction) {
 	if !s.opts.Enabled || !s.manager.Available() {
 		s.guard.Respond(i, "word games are off right now", true)
 		return
@@ -416,7 +397,7 @@ func (s *Service) handleInteraction(i *discordgo.Interaction) {
 // that makes a slash command better than a bang command here: the thing everybody is meant to
 // see goes to the channel, and the thing only the operator needs goes to the operator. It also
 // means the command does not leave its own invocation sitting above the puzzle.
-func (s *Service) startWordFor(i *discordgo.Interaction, word string) {
+func (s *Service) startWordFor(i *discordguard.Interaction, word string) {
 	g, err := s.manager.StartWord(i.ChannelID, word)
 	switch {
 	case err == nil:
@@ -448,7 +429,7 @@ func (s *Service) startWordFor(i *discordgo.Interaction, word string) {
 }
 
 // startGauntletFor is /game wordgame count:<n>.
-func (s *Service) startGauntletFor(i *discordgo.Interaction, n int) {
+func (s *Service) startGauntletFor(i *discordguard.Interaction, n int) {
 	queued, err := s.manager.Queue(i.ChannelID, n)
 	switch {
 	case err == nil:
@@ -488,23 +469,11 @@ func (s *Service) startGauntletFor(i *discordgo.Interaction, n int) {
 //
 // A DM has no Member and therefore no permissions, which leaves the zero value and fails closed.
 // That is right rather than merely safe: there is no channel for a puzzle to be posted in.
-func interactionRequester(i *discordgo.Interaction) Requester {
-	if i == nil {
+func interactionRequester(i *discordguard.Interaction) Requester {
+	if i == nil || i.User.ID == 0 {
 		return Requester{}
 	}
-	if i.Member != nil {
-		// Roles ride along for MayStart's grant list. They are in the payload too, so this
-		// path still makes no REST call and consults no cache.
-		who := Requester{Permissions: i.Member.Permissions, Roles: i.Member.Roles}
-		if i.Member.User != nil {
-			who.UserID = i.Member.User.ID
-		}
-		return who
-	}
-	if i.User != nil {
-		return Requester{UserID: i.User.ID}
-	}
-	return Requester{}
+	return Requester{UserID: i.User.ID.String(), Permissions: int64(i.Permissions), Roles: i.Roles}
 }
 
 // interactionArgs pulls the two optional options out, with the same meanings the bang command's
@@ -513,39 +482,11 @@ func interactionRequester(i *discordgo.Interaction) Requester {
 // A count wins over a word when somebody supplies both, because a gauntlet of planted words is
 // not a thing this feature does and refusing the combination would mean an error message for a
 // request that has an obvious reading.
-// subcommand is /game's chosen subcommand and its options, or "" when the payload has none.
-//
-// A comma-ok on the data, for the reason componentID has one: discordgo's ApplicationCommandData
-// type-ASSERTS, and an interaction's type and its data are two independent fields off the wire.
-func subcommand(i *discordgo.Interaction) (string, []*discordgo.ApplicationCommandInteractionDataOption) {
-	if i == nil {
-		return "", nil
-	}
-	data, ok := i.Data.(discordgo.ApplicationCommandInteractionData)
-	if !ok || len(data.Options) == 0 || data.Options[0] == nil ||
-		data.Options[0].Type != discordgo.ApplicationCommandOptionSubCommand {
-		return "", nil
-	}
-	return data.Options[0].Name, data.Options[0].Options
-}
-
-func interactionArgs(i *discordgo.Interaction) (word string, count int) {
+func interactionArgs(i *discordguard.Interaction) (word string, count int) {
 	if i == nil {
 		return "", 0
 	}
-	_, opts := subcommand(i)
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		switch opt.Name {
-		case optWord:
-			word = strings.ToLower(strings.TrimSpace(opt.StringValue()))
-		case optCount:
-			count = int(opt.IntValue())
-		}
-	}
-	return word, count
+	return strings.ToLower(strings.TrimSpace(i.Options[optWord].String)), i.Options[optCount].Int
 }
 
 // handleConfig is /wordgame-config: show the settings, or change them.
@@ -561,24 +502,7 @@ func interactionArgs(i *discordgo.Interaction) (word string, count int) {
 // Every exit answers, ephemerally, for the reason handleInteraction states: an interaction with no
 // response shows the caller Discord's own red failure after three seconds, and a settings command
 // that appears to do nothing is worse than one that says no.
-// componentID reads a component press's custom_id, or "" when the payload is not one.
-//
-// A comma-ok rather than discordgo's MessageComponentData, which type-ASSERTS and therefore
-// PANICS when the interaction's type and its data disagree. Those are two independent fields
-// off the wire, so nothing but this check stops a malformed payload from taking down the
-// goroutine that reads it: a test built one by hand and found it immediately.
-func componentID(i *discordgo.Interaction) string {
-	if i == nil {
-		return ""
-	}
-	data, ok := i.Data.(discordgo.MessageComponentInteractionData)
-	if !ok {
-		return ""
-	}
-	return data.CustomID
-}
-
-func (s *Service) handleConfig(i *discordgo.Interaction) {
+func (s *Service) handleConfig(i *discordguard.Interaction) {
 	who := interactionRequester(i)
 	if !s.Authorized(who) {
 		if len(s.opts.AdminUserIDs) == 0 {
@@ -720,58 +644,18 @@ type configArgs struct {
 // All of them are optional and any combination is legal, because they are independent dials
 // rather than alternatives: "bind here, switch to interval every 20 minutes and let the mods
 // start puzzles" is one intention and should be one command.
-func readConfig(i *discordgo.Interaction) configArgs {
+func readConfig(i *discordguard.Interaction) configArgs {
 	var a configArgs
 	if i == nil {
 		return a
 	}
-	data := i.ApplicationCommandData()
-	for _, opt := range data.Options {
-		if opt == nil {
-			continue
-		}
-		switch opt.Name {
-		case optChannel:
-			a.channel = opt.StringValue()
-		case optGame:
-			a.game = opt.StringValue()
-		case optMode:
-			a.mode = opt.StringValue()
-		case optInterval:
-			a.minutes = int(opt.IntValue())
-		case optReset:
-			a.reset = opt.BoolValue()
-		case optAllow:
-			a.allow = mentionOf(opt, data.Resolved)
-		case optDeny:
-			a.deny = mentionOf(opt, data.Resolved)
-		}
-	}
+	o := i.Options
+	a.channel = o[optChannel].String
+	a.game = o[optGame].String
+	a.mode = o[optMode].String
+	a.minutes = o[optInterval].Int
+	a.reset = o[optReset].Bool
+	a.allow = mention{id: o[optAllow].Mention, isRole: o[optAllow].Role}
+	a.deny = mention{id: o[optDeny].Mention, isRole: o[optDeny].Role}
 	return a
-}
-
-// mentionOf reads a mentionable option: the snowflake, and which of the two things it names.
-//
-// The ID comes off opt.Value with a comma-ok rather than through discordgo's typed accessors,
-// which PANIC when the payload's option type is not the one they expect. That is two
-// independent fields off the wire having to agree, which is the shape componentID exists for,
-// and an interaction payload is input at a trust boundary like any other.
-//
-// Whether it is a role is read from Discord's own RESOLVED data and never guessed, because
-// role and user snowflakes come from the same space. An unresolvable target is dropped rather
-// than assumed to be a user: a grant filed under the wrong kind would sit in the settings
-// looking correct and never match anybody.
-func mentionOf(opt *discordgo.ApplicationCommandInteractionDataOption,
-	res *discordgo.ApplicationCommandInteractionDataResolved) mention {
-	id, ok := opt.Value.(string)
-	if !ok || id == "" || res == nil {
-		return mention{}
-	}
-	switch {
-	case res.Roles[id] != nil:
-		return mention{id: id, isRole: true}
-	case res.Users[id] != nil:
-		return mention{id: id}
-	}
-	return mention{}
 }

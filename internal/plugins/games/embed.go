@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/wordgame"
 )
@@ -54,7 +54,7 @@ var medals = []string{"🥇", "🥈", "🥉"}
 // has to be able to tell a global board from a local one without pressing anything, because
 // the two rank the same people against different fields.
 func leaderboardEmbed(wins, chat, gold wordgame.Board, nextReset time.Time, footer string,
-	sc scope, guilds, page, pages int) *discordgo.MessageEmbed {
+	sc scope, guilds, page, pages int) discord.Embed {
 
 	title := "weekly leaderboard"
 	if sc == scopeGlobal {
@@ -83,11 +83,11 @@ func leaderboardEmbed(wins, chat, gold wordgame.Board, nextReset time.Time, foot
 		width = nameWidthNarrow
 	}
 
-	e := &discordgo.MessageEmbed{
+	e := discord.Embed{
 		Title:       title,
 		Description: subtext(sub),
 		Color:       0xF1C40F,
-		Fields: []*discordgo.MessageEmbedField{
+		Fields: []discord.EmbedField{
 			{
 				// The unit lives in the field NAME, so it is said once rather than on every row.
 				// "points", not "wins", because that is what the column holds and what the board
@@ -101,21 +101,21 @@ func leaderboardEmbed(wins, chat, gold wordgame.Board, nextReset time.Time, foot
 				// description, and M27 deliberately did NOT restyle it away: what it replaced
 				// was a fixed-width code-block table that scrolled off screen for most of the
 				// people looking at it.
-				Inline: true,
+				Inline: new(true),
 			},
 			{
 				Name:   "chat · messages",
 				Value:  renderBoard(chat, "messages", width),
-				Inline: true,
+				Inline: new(true),
 			},
 		},
-		Footer: &discordgo.MessageEmbedFooter{Text: footer},
+		Footer: &discord.EmbedFooter{Text: footer},
 	}
 	if gold.Players > 0 {
-		e.Fields = append(e.Fields, &discordgo.MessageEmbedField{
+		e.Fields = append(e.Fields, discord.EmbedField{
 			Name:   "wheel · gold (all time)",
 			Value:  renderBoard(gold, "gold", width),
-			Inline: true,
+			Inline: new(true),
 		})
 	}
 	return e

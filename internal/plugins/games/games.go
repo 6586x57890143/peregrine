@@ -27,7 +27,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/channels"
 	"github.com/6586x57890143/peregrine/internal/core"
@@ -39,35 +42,35 @@ import (
 
 // Guard is the send chokepoint.
 //
-// It names discordgo's Message because that is what discordguard returns, and Go requires
+// It names disgo's Message because that is what discordguard returns, and Go requires
 // exact type identity on an interface method's results: a local shape would have bought a
 // smaller import in exchange for an adapter whose only job was copying an ID.
 type Guard interface {
-	Send(channelID, content string) (*discordgo.Message, bool)
-	SendEmbed(channelID string, embed *discordgo.MessageEmbed,
-		components ...discordgo.MessageComponent) (*discordgo.Message, bool)
+	Send(channelID, content string) (*discord.Message, bool)
+	SendEmbed(channelID string, embed discord.Embed,
+		components ...discord.LayoutComponent) (*discord.Message, bool)
 	Edit(channelID, messageID, content string) bool
 	Delete(channelID, messageID string) bool
 
 	// The interaction half, M26. Respond is a gated send like every other method here;
 	// RegisterCommands is a write routed through the guard so it is logged and has one home.
-	Respond(i *discordgo.Interaction, content string, ephemeral bool) bool
-	RegisterCommands(appID string, commands []*discordgo.ApplicationCommand) bool
+	Respond(i *discordguard.Interaction, content string, ephemeral bool) bool
+	RegisterCommands(appID snowflake.ID, commands []discord.ApplicationCommandCreate) bool
 
 	// The component half, M32. RespondEmbed answers /leaderboard with buttons attached and
 	// UpdateEmbed replaces that message when one is pressed; both are gated sends, because
 	// the board they carry is built from Discord nicknames.
-	RespondEmbed(i *discordgo.Interaction, embed *discordgo.MessageEmbed,
-		ephemeral bool, components ...discordgo.MessageComponent) bool
-	UpdateEmbed(i *discordgo.Interaction, embed *discordgo.MessageEmbed,
-		components ...discordgo.MessageComponent) bool
+	RespondEmbed(i *discordguard.Interaction, embed discord.Embed,
+		ephemeral bool, components ...discord.LayoutComponent) bool
+	UpdateEmbed(i *discordguard.Interaction, embed discord.Embed,
+		components ...discord.LayoutComponent) bool
 
 	// The wheel's half, M35. EditEmbed repaints a card nobody pressed, which is how a turn
 	// timing out reaches it; RespondModal opens the form a letter or a solve is typed into.
-	EditEmbed(channelID, messageID string, embed *discordgo.MessageEmbed,
-		components ...discordgo.MessageComponent) bool
-	RespondModal(i *discordgo.Interaction, customID, title string, inputs ...discordgo.TextInput) bool
-	Acknowledge(i *discordgo.Interaction) bool
+	EditEmbed(channelID, messageID string, embed discord.Embed,
+		components ...discord.LayoutComponent) bool
+	RespondModal(i *discordguard.Interaction, customID, title string, inputs ...discordguard.Input) bool
+	Acknowledge(i *discordguard.Interaction) bool
 }
 
 // Counter is the activity the service reads: where it is busy, for interval mode, and how
@@ -183,7 +186,7 @@ type Service struct {
 	// The slash command's two dependencies, both filled in by Init from core.Deps. Nil in
 	// tests that do not exercise it, which every path here tolerates: a service that needed a
 	// gateway to be testable would be the shape internal/wordgame exists to avoid.
-	session    *discordgo.Session
+	client     *bot.Client
 	dispatcher *core.Dispatcher
 
 	// The wheel's per-channel bookkeeping, under mu, both bounded by the live matches because
@@ -216,15 +219,15 @@ func (s *Service) Name() string { return "games" }
 // anything, unlike the corpus.
 func (s *Service) Init(deps core.Deps) error {
 	s.logger = deps.Logger
-	s.session = deps.Session
+	s.client = deps.Client
 	s.dispatcher = deps.Dispatcher
 
 	// Registered HERE rather than in Start, for the reason chat.Init states about its own
-	// handlers: discordgo begins dispatching inside session.Open, and Open happens between
+	// handlers: disgo begins dispatching inside OpenGateway, which happens between
 	// Init and Start, so a handler registered in Start drops everything that arrived in that
 	// window. For an interaction that means a command that silently never answers.
-	if s.session != nil {
-		s.session.AddHandler(s.onInteraction)
+	if s.client != nil {
+		s.client.AddEventListeners(bot.NewListenerFunc(s.onInteraction))
 	}
 
 	// Warmed for the guilds that already have a corpus, and lazily loaded for any that turn
@@ -358,7 +361,7 @@ func (s *Service) Guess(guildID, channelID, messageID, content, authorID, displa
 	solveTime := time.Since(won.StartedAt)
 	points := s.points(won)
 	if announcement, ok := s.guard.Send(channelID, solvedMessage(displayName, won.Word, solveTime, points)); ok {
-		s.manager.DeleteLater(channelID, announcement.ID)
+		s.manager.DeleteLater(channelID, announcement.ID.String())
 	}
 
 	// The solve time reaches the board now, which is what makes a weekly record possible. It
@@ -479,7 +482,7 @@ func (s *Service) Authorized(r Requester) bool {
 	if r.UserID != "" && slices.Contains(s.opts.AdminUserIDs, r.UserID) {
 		return true
 	}
-	return r.Permissions&discordgo.PermissionAdministrator != 0
+	return discord.Permissions(r.Permissions).Has(discord.PermissionAdministrator)
 }
 
 // MayStart reports whether a user may start a game in this guild.
@@ -571,7 +574,7 @@ func (s *Service) announce(g *wordgame.Game) bool {
 	if !ok {
 		return false
 	}
-	if old := s.manager.Announced(g.ChannelID, msg.ID); old != "" {
+	if old := s.manager.Announced(g.ChannelID, msg.ID.String()); old != "" {
 		s.guard.Delete(g.ChannelID, old)
 	}
 	return true
@@ -788,7 +791,7 @@ func (s *Service) sweep() {
 
 	for _, g := range s.manager.Expired() {
 		if announcement, ok := s.guard.Send(g.ChannelID, timeoutMessage(g.Word)); ok {
-			s.manager.DeleteLater(g.ChannelID, announcement.ID)
+			s.manager.DeleteLater(g.ChannelID, announcement.ID.String())
 		}
 		s.guard.Delete(g.ChannelID, g.MessageID)
 		log.Printf("[WORDGAME] Game timed out in channel %s.", g.ChannelID)

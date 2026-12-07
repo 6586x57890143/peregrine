@@ -6,7 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	sf "github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/channels"
 	"github.com/6586x57890143/peregrine/internal/dbtest"
@@ -29,11 +30,11 @@ type fakeGuard struct {
 	sent []string
 }
 
-func (g *fakeGuard) Send(_, content string) (*discordgo.Message, bool) {
+func (g *fakeGuard) Send(_, content string) (*discord.Message, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sent = append(g.sent, content)
-	return &discordgo.Message{ID: snowflake(880000 + len(g.sent))}, true
+	return &discord.Message{ID: sf.MustParse(snowflake(880000 + len(g.sent)))}, true
 }
 
 func (g *fakeGuard) posts() []string {

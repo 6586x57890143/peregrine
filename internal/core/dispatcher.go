@@ -105,9 +105,10 @@ func (d *Dispatcher) run(ctx context.Context, fn func(context.Context)) {
 
 // Submit enqueues work without blocking, reporting whether it was accepted.
 //
-// Non-blocking is deliberate, not a shortcut. discordgo dispatches each gateway
-// event on its own goroutine, so blocking here would pile those up without bound
-// and turn a slow database into unbounded memory growth. Dropping with a counter
+// Non-blocking is deliberate, not a shortcut. disgo dispatches every gateway event
+// synchronously on the gateway's read goroutine, so blocking here would stall the
+// whole connection behind a slow database: no heartbeats acknowledged, no other
+// event delivered. Dropping with a counter
 // is the honest semantics for best-effort chat: a message the bot fails to learn
 // from is a rounding error, and a message it fails to reply to is invisible next
 // to a process that has run out of memory.

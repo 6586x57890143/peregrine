@@ -7,7 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/6586x57890143/peregrine/internal/discordguard"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/corpus"
 	"github.com/6586x57890143/peregrine/internal/names"
@@ -168,7 +169,7 @@ func (s *Service) gather(sc scope, guildID string) (tally, error) {
 // viewerID is whoever is looking RIGHT NOW, which for a button press is the presser rather than
 // whoever ran the command.
 func (s *Service) render(t tally, guildID, viewerID string, sc scope, page int) (
-	*discordgo.MessageEmbed, []discordgo.MessageComponent) {
+	discord.Embed, []discord.LayoutComponent) {
 
 	// RANK FIRST, RESOLVE NAMES SECOND, and that order is the M21a performance fix.
 	//
@@ -187,7 +188,7 @@ func (s *Service) render(t tally, guildID, viewerID string, sc scope, page int) 
 	// Memoized across EVERY board, so somebody on the word-game board and the chat board costs
 	// one lookup rather than two.
 	resolve := memoize(func(userID string) string {
-		return names.Display(s.session, s.members, guildID, userID)
+		return names.Display(s.users(), s.members, guildID, userID)
 	})
 	wins = wins.WithNames(resolve)
 	chat = chat.WithNames(resolve)
@@ -212,21 +213,21 @@ func (s *Service) render(t tally, guildID, viewerID string, sc scope, page int) 
 // Disabled rather than absent, so the row does not change width as somebody pages through it. A
 // single-page board gets no row at all, because two dead buttons under a board that already
 // fits are furniture.
-func boardButtons(sc scope, page, pages int) []discordgo.MessageComponent {
+func boardButtons(sc scope, page, pages int) []discord.LayoutComponent {
 	if pages <= 1 {
 		return nil
 	}
-	return []discordgo.MessageComponent{discordgo.ActionsRow{
-		Components: []discordgo.MessageComponent{
-			discordgo.Button{
+	return []discord.LayoutComponent{discord.ActionRowComponent{
+		Components: []discord.InteractiveComponent{
+			discord.ButtonComponent{
 				Label:    "prev",
-				Style:    discordgo.SecondaryButton,
+				Style:    discord.ButtonStyleSecondary,
 				CustomID: buttonID(sc, page-1),
 				Disabled: page <= 1,
 			},
-			discordgo.Button{
+			discord.ButtonComponent{
 				Label:    "next",
-				Style:    discordgo.SecondaryButton,
+				Style:    discord.ButtonStyleSecondary,
 				CustomID: buttonID(sc, page+1),
 				Disabled: page >= pages,
 			},
@@ -269,7 +270,7 @@ func (s *Service) postLeaderboard(guildID, channelID, viewerID string) {
 // the bang command has always posted it. The failures stay private, for M21b's reason.
 //
 // Not gated on Authorized either, for postLeaderboard's reason: this is not an operator command.
-func (s *Service) handleLeaderboard(i *discordgo.Interaction) {
+func (s *Service) handleLeaderboard(i *discordguard.Interaction) {
 	if i.GuildID == "" {
 		// A DM has no board and no corpus to build one from. Answered rather than ignored,
 		// because every exit from an interaction answers.
@@ -278,10 +279,8 @@ func (s *Service) handleLeaderboard(i *discordgo.Interaction) {
 	}
 
 	sc := scopeLocal
-	for _, opt := range i.ApplicationCommandData().Options {
-		if opt != nil && opt.Name == optScope && scope(opt.StringValue()) == scopeGlobal {
-			sc = scopeGlobal
-		}
+	if scope(i.Options[optScope].String) == scopeGlobal {
+		sc = scopeGlobal
 	}
 
 	t, err := s.gather(sc, i.GuildID)
@@ -303,8 +302,8 @@ func (s *Service) handleLeaderboard(i *discordgo.Interaction) {
 // For the PRESSER rather than for whoever ran the command: the board is public, so anybody can
 // page it, and the eleventh slot is the one row that is about the person looking. Restricting
 // the buttons to the original caller would be more code and a worse answer.
-func (s *Service) handleBoardButton(i *discordgo.Interaction) {
-	sc, page, ok := parseButtonID(componentID(i))
+func (s *Service) handleBoardButton(i *discordguard.Interaction) {
+	sc, page, ok := parseButtonID(i.CustomID)
 	if !ok {
 		// Somebody else's component, or a shape this build does not know. Ignored rather than
 		// answered: this bot has no token for another application's interaction, and the

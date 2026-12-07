@@ -25,7 +25,7 @@ import (
 // raw session: every reaction has to go through mention suppression and the pause switch.
 type Guard interface {
 	React(channelID, messageID, emoji string) bool
-	Unreact(channelID, messageID, emoji, userID string) bool
+	Unreact(channelID, messageID, emoji string) bool
 }
 
 // Activity answers who has spoken recently. internal/activity's Tracker satisfies it.
@@ -94,8 +94,8 @@ func New(corpora *storage.Set, guard Guard, act Activity, opts Options) *Service
 // SetBotID supplies a function returning the bot's own user ID.
 //
 // A function rather than a value, because the ID is only knowable after READY and this is
-// constructed before the session opens. It is needed for two things: taking a reaction back
-// under the bot's own identity, and never picking the bot as a target.
+// constructed before the session opens. It keeps the bot from ever picking itself as a
+// target.
 func (s *Service) SetBotID(f func() string) { s.botID = f }
 
 func (s *Service) Name() string { return "aggro" }
@@ -235,11 +235,7 @@ func (s *Service) Handle(guildID, channelID, messageID, authorID string) {
 		s.guard.React(channelID, messageID, s.opts.Emoji)
 	case Release:
 		log.Printf("[AGGRO] Aggro expired for %s, clearing.", authorID)
-		me := ""
-		if s.botID != nil {
-			me = s.botID()
-		}
-		s.guard.Unreact(channelID, messageID, s.opts.Emoji, me)
+		s.guard.Unreact(channelID, messageID, s.opts.Emoji)
 	case Nothing:
 	}
 }

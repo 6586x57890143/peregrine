@@ -1,24 +1,30 @@
 package discordguard
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/gateway"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 )
 
 // fakeSession records what would have gone to Discord.
 type fakeSession struct {
-	sends       []*discordgo.MessageSend
+	sends       []discord.MessageCreate
 	sendChans   []string
-	edits       []*discordgo.MessageEdit
+	edits       []discord.MessageUpdate
+	editIDs     [][2]string
 	deletes     [][2]string
 	reactions   [][3]string
-	unreactions [][4]string
-	presences   []discordgo.UpdateStatusData
+	unreactions [][3]string
+	presences   []gateway.MessageDataPresenceUpdate
 
 	sendErr     error
 	editErr     error
@@ -26,65 +32,102 @@ type fakeSession struct {
 	reactErr    error
 	unreactErr  error
 	presenceErr error
+	// editedAt is the stamp an edit comes back with.
+	editedAt *time.Time
 
-	responses       []*discordgo.InteractionResponse
-	respondErr      error
-	registered      []*discordgo.ApplicationCommand
-	registeredApp   string
-	registeredGuild string
-	registerErr     error
+	responses     []discord.InteractionResponse
+	respondErr    error
+	registered    []discord.ApplicationCommandCreate
+	registeredApp snowflake.ID
+	registerErr   error
 }
 
-func (f *fakeSession) UpdateStatusComplex(usd discordgo.UpdateStatusData) error {
-	f.presences = append(f.presences, usd)
+func (f *fakeSession) SetPresence(_ context.Context, opts ...gateway.PresenceOpt) error {
+	var p gateway.MessageDataPresenceUpdate
+	for _, o := range opts {
+		o(&p)
+	}
+	f.presences = append(f.presences, p)
 	return f.presenceErr
 }
 
-func (f *fakeSession) InteractionRespond(_ *discordgo.Interaction, resp *discordgo.InteractionResponse, _ ...discordgo.RequestOption) error {
-	f.responses = append(f.responses, resp)
+func (f *fakeSession) CreateInteractionResponse(_ snowflake.ID, _ string, r discord.InteractionResponse, _ ...rest.RequestOpt) error {
+	f.responses = append(f.responses, r)
 	return f.respondErr
 }
 
-func (f *fakeSession) ApplicationCommandBulkOverwrite(appID, guildID string, commands []*discordgo.ApplicationCommand, _ ...discordgo.RequestOption) ([]*discordgo.ApplicationCommand, error) {
+func (f *fakeSession) SetGlobalCommands(appID snowflake.ID, commands []discord.ApplicationCommandCreate, _ ...rest.RequestOpt) ([]discord.ApplicationCommand, error) {
 	f.registeredApp = appID
-	f.registeredGuild = guildID
 	f.registered = commands
 	if f.registerErr != nil {
 		return nil, f.registerErr
 	}
-	return commands, nil
+	return make([]discord.ApplicationCommand, len(commands)), nil
 }
 
-func (f *fakeSession) ChannelMessageSendComplex(channelID string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
-	f.sends = append(f.sends, data)
-	f.sendChans = append(f.sendChans, channelID)
+func (f *fakeSession) CreateMessage(channelID snowflake.ID, m discord.MessageCreate, _ ...rest.RequestOpt) (*discord.Message, error) {
+	f.sends = append(f.sends, m)
+	f.sendChans = append(f.sendChans, channelID.String())
 	if f.sendErr != nil {
 		return nil, f.sendErr
 	}
-	return &discordgo.Message{ID: "sent", ChannelID: channelID}, nil
+	return &discord.Message{ID: 999, ChannelID: channelID}, nil
 }
 
-func (f *fakeSession) ChannelMessageEditComplex(m *discordgo.MessageEdit, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+func (f *fakeSession) UpdateMessage(channelID, messageID snowflake.ID, m discord.MessageUpdate, _ ...rest.RequestOpt) (*discord.Message, error) {
 	f.edits = append(f.edits, m)
+	f.editIDs = append(f.editIDs, [2]string{channelID.String(), messageID.String()})
 	if f.editErr != nil {
 		return nil, f.editErr
 	}
-	return &discordgo.Message{ID: m.ID}, nil
+	return &discord.Message{ID: messageID, EditedTimestamp: f.editedAt}, nil
 }
 
-func (f *fakeSession) ChannelMessageDelete(channelID, messageID string, _ ...discordgo.RequestOption) error {
-	f.deletes = append(f.deletes, [2]string{channelID, messageID})
+func (f *fakeSession) DeleteMessage(channelID, messageID snowflake.ID, _ ...rest.RequestOpt) error {
+	f.deletes = append(f.deletes, [2]string{channelID.String(), messageID.String()})
 	return f.deleteErr
 }
 
-func (f *fakeSession) MessageReactionAdd(channelID, messageID, emoji string, _ ...discordgo.RequestOption) error {
-	f.reactions = append(f.reactions, [3]string{channelID, messageID, emoji})
+func (f *fakeSession) AddReaction(channelID, messageID snowflake.ID, emoji string, _ ...rest.RequestOpt) error {
+	f.reactions = append(f.reactions, [3]string{channelID.String(), messageID.String(), emoji})
 	return f.reactErr
 }
 
-func (f *fakeSession) MessageReactionRemove(channelID, messageID, emoji, userID string, _ ...discordgo.RequestOption) error {
-	f.unreactions = append(f.unreactions, [4]string{channelID, messageID, emoji, userID})
+func (f *fakeSession) RemoveOwnReaction(channelID, messageID snowflake.ID, emoji string, _ ...rest.RequestOpt) error {
+	f.unreactions = append(f.unreactions, [3]string{channelID.String(), messageID.String(), emoji})
 	return f.unreactErr
+}
+
+// The channels and messages these tests use. The guard parses every ID, so they are real
+// snowflakes.
+const (
+	chanID = "101"
+	c1     = "102"
+	other  = "103"
+	quiet  = "104"
+	cQuiet = "105"
+	m1     = "201"
+	mID    = "202"
+	appID  = snowflake.ID(301)
+)
+
+// msgCreate and msgUpdate read a response's data as what it is.
+func msgCreate(t *testing.T, r discord.InteractionResponse) discord.MessageCreate {
+	t.Helper()
+	d, ok := r.Data.(discord.MessageCreate)
+	if !ok {
+		t.Fatalf("response data is %T, want a message", r.Data)
+	}
+	return d
+}
+
+func msgUpdate(t *testing.T, r discord.InteractionResponse) discord.MessageUpdate {
+	t.Helper()
+	d, ok := r.Data.(discord.MessageUpdate)
+	if !ok {
+		t.Fatalf("response data is %T, want a message update", r.Data)
+	}
+	return d
 }
 
 // allowAll and blockAll are the two gate behaviours worth testing against.
@@ -103,7 +146,8 @@ type blockMatching struct{ bad string }
 func (b blockMatching) CheckEmit(text string) bool { return !strings.Contains(text, b.bad) }
 
 func newGuard(s Session, gate EmitGate, ignore ...string) *Guard {
-	return New(s, gate, nil, ignore)
+	p, _ := s.(Presencer)
+	return New(s, p, gate, nil, ignore)
 }
 
 // TestSuppressionSurvivesMarshalling is THE test in this package, and it asserts on the
@@ -135,7 +179,7 @@ func TestSuppressionSurvivesMarshalling(t *testing.T) {
 	// contrived string: every one of these can end up in the corpus, because the corpus
 	// is made of what users type.
 	const content = "hey <@123456789> and <@&987654321> and @everyone"
-	if _, ok := g.Send("chan", content); !ok {
+	if _, ok := g.Send(chanID, content); !ok {
 		t.Fatal("Send reported failure")
 	}
 	if len(f.sends) != 1 {
@@ -171,13 +215,12 @@ func TestReplyDoesNotPingTheAuthor(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	ref := &discordgo.MessageReference{MessageID: "m1", ChannelID: "chan"}
-	if _, ok := g.SendReply("chan", "a reply", ref); !ok {
+	if _, ok := g.SendReply(chanID, "a reply", m1); !ok {
 		t.Fatal("SendReply reported failure")
 	}
 
 	sent := f.sends[0]
-	if sent.Reference != ref {
+	if sent.MessageReference == nil || sent.MessageReference.MessageID == nil || sent.MessageReference.MessageID.String() != m1 {
 		t.Error("the reference was dropped, so the message would not be a reply at all")
 	}
 	if sent.AllowedMentions == nil {
@@ -201,7 +244,7 @@ func TestEditIsSuppressedToo(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if !g.Edit("chan", "m1", "now mentioning <@123>") {
+	if !g.Edit(chanID, m1, "now mentioning <@123>") {
 		t.Fatal("Edit reported failure")
 	}
 	if len(f.edits) != 1 {
@@ -224,15 +267,15 @@ func TestEditIsSuppressedToo(t *testing.T) {
 func TestEveryTextBearingCallConsultsTheGate(t *testing.T) {
 	cases := map[string]func(*Guard) bool{
 		"Send": func(g *Guard) bool {
-			_, ok := g.Send("chan", "blocked content here")
+			_, ok := g.Send(chanID, "blocked content here")
 			return ok
 		},
 		"SendReply": func(g *Guard) bool {
-			_, ok := g.SendReply("chan", "blocked content here", &discordgo.MessageReference{MessageID: "m"})
+			_, ok := g.SendReply(chanID, "blocked content here", mID)
 			return ok
 		},
-		"Edit":  func(g *Guard) bool { return g.Edit("chan", "m", "blocked content here") },
-		"React": func(g *Guard) bool { return g.React("chan", "m", "\U0001F426") },
+		"Edit":  func(g *Guard) bool { return g.Edit(chanID, mID, "blocked content here") },
+		"React": func(g *Guard) bool { return g.React(chanID, mID, "\U0001F426") },
 	}
 
 	for name, call := range cases {
@@ -262,7 +305,7 @@ func TestARefusalIsSilentNotAFallback(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, blockMatching{bad: "exampleslur"})
 
-	if _, ok := g.Send("chan", "this contains exampleslur somewhere"); ok {
+	if _, ok := g.Send(chanID, "this contains exampleslur somewhere"); ok {
 		t.Error("a blocked send reported success")
 	}
 	if len(f.sends) != 0 {
@@ -270,7 +313,7 @@ func TestARefusalIsSilentNotAFallback(t *testing.T) {
 	}
 
 	// And the gate is consulted rather than everything being refused.
-	if _, ok := g.Send("chan", "this is perfectly ordinary"); !ok {
+	if _, ok := g.Send(chanID, "this is perfectly ordinary"); !ok {
 		t.Error("an allowed send was refused, so the guard is not consulting the gate but " +
 			"blocking unconditionally")
 	}
@@ -283,7 +326,7 @@ func TestDeleteIsNotContentGated(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, &blockAll{})
 
-	if !g.Delete("chan", "m1") {
+	if !g.Delete(chanID, m1) {
 		t.Error("Delete was refused by the content gate; a delete has no content")
 	}
 	if len(f.deletes) != 1 {
@@ -296,7 +339,7 @@ func TestDeleteIsNotContentGated(t *testing.T) {
 // not untrusted text.
 func TestReactHonoursThePauseSwitch(t *testing.T) {
 	f := &fakeSession{}
-	if g := newGuard(f, &blockAll{}); g.React("chan", "m1", "\U0001F426") {
+	if g := newGuard(f, &blockAll{}); g.React(chanID, m1, "\U0001F426") {
 		t.Error("a reaction went out while writes were paused")
 	}
 	if len(f.reactions) != 0 {
@@ -304,7 +347,7 @@ func TestReactHonoursThePauseSwitch(t *testing.T) {
 	}
 
 	f2 := &fakeSession{}
-	if g := newGuard(f2, allowAll{}); !g.React("chan", "m1", "\U0001F426") {
+	if g := newGuard(f2, allowAll{}); !g.React(chanID, m1, "\U0001F426") {
 		t.Error("a reaction was refused with the gate allowing")
 	}
 }
@@ -315,21 +358,21 @@ func TestReactHonoursThePauseSwitch(t *testing.T) {
 // it too.
 func TestIgnoredChannelsAreNeverPostedIn(t *testing.T) {
 	f := &fakeSession{}
-	g := newGuard(f, allowAll{}, "quiet", "")
+	g := newGuard(f, allowAll{}, quiet, "")
 
-	if _, ok := g.Send("quiet", "hello"); ok {
+	if _, ok := g.Send(quiet, "hello"); ok {
 		t.Error("sent to an ignored channel")
 	}
-	if !g.Ignored("quiet") {
+	if !g.Ignored(quiet) {
 		t.Error("Ignored disagrees with the enforcement")
 	}
-	if g.Edit("quiet", "m", "hello") {
+	if g.Edit(quiet, mID, "hello") {
 		t.Error("edited in an ignored channel")
 	}
-	if g.Delete("quiet", "m") {
+	if g.Delete(quiet, mID) {
 		t.Error("deleted in an ignored channel")
 	}
-	if g.React("quiet", "m", "\U0001F426") {
+	if g.React(quiet, mID, "\U0001F426") {
 		t.Error("reacted in an ignored channel")
 	}
 	if len(f.sends)+len(f.edits)+len(f.deletes)+len(f.reactions) != 0 {
@@ -343,7 +386,7 @@ func TestIgnoredChannelsAreNeverPostedIn(t *testing.T) {
 	if g.Ignored("") {
 		t.Error("the empty string is on the ignore list")
 	}
-	if _, ok := g.Send("other", "hello"); !ok {
+	if _, ok := g.Send(other, "hello"); !ok {
 		t.Error("a channel not on the list was refused")
 	}
 }
@@ -356,22 +399,22 @@ func TestSendFailuresAreReported(t *testing.T) {
 
 	f := &fakeSession{sendErr: want}
 	g := newGuard(f, allowAll{})
-	if _, ok := g.Send("chan", "hello"); ok {
+	if _, ok := g.Send(chanID, "hello"); ok {
 		t.Error("a failed send reported success")
 	}
 
 	f2 := &fakeSession{editErr: want}
-	if g := newGuard(f2, allowAll{}); g.Edit("chan", "m", "hello") {
+	if g := newGuard(f2, allowAll{}); g.Edit(chanID, mID, "hello") {
 		t.Error("a failed edit reported success")
 	}
 
 	f3 := &fakeSession{deleteErr: want}
-	if g := newGuard(f3, allowAll{}); g.Delete("chan", "m") {
+	if g := newGuard(f3, allowAll{}); g.Delete(chanID, mID) {
 		t.Error("a failed delete reported success")
 	}
 
 	f4 := &fakeSession{reactErr: want}
-	if g := newGuard(f4, allowAll{}); g.React("chan", "m", "x") {
+	if g := newGuard(f4, allowAll{}); g.React(chanID, mID, "x") {
 		t.Error("a failed reaction reported success")
 	}
 }
@@ -385,7 +428,7 @@ func TestEmptyContentIsRefusedBeforeDiscordSeesIt(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if _, ok := g.Send("chan", ""); ok {
+	if _, ok := g.Send(chanID, ""); ok {
 		t.Error("an empty send reported success")
 	}
 	if len(f.sends) != 0 {
@@ -397,8 +440,8 @@ func TestEmptyContentIsRefusedBeforeDiscordSeesIt(t *testing.T) {
 // construct a logger to avoid a nil dereference on the first failure path.
 func TestNilLoggerIsUsable(t *testing.T) {
 	f := &fakeSession{sendErr: errors.New("boom")}
-	g := New(f, allowAll{}, nil, nil)
-	if _, ok := g.Send("chan", "hello"); ok {
+	g := New(f, f, allowAll{}, nil, nil)
+	if _, ok := g.Send(chanID, "hello"); ok {
 		t.Error("expected failure")
 	}
 }
@@ -412,26 +455,26 @@ func TestUnreactIsNotPauseGated(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, &blockAll{})
 
-	if !g.Unreact("chan", "m1", "\U0001F426", "bot") {
+	if !g.Unreact(chanID, m1, "\U0001F426") {
 		t.Error("Unreact was refused while writes were paused; taking a reaction back is " +
 			"the opposite of participating and must still work")
 	}
 	if len(f.unreactions) != 1 {
 		t.Fatalf("got %d reaction removals, want 1", len(f.unreactions))
 	}
-	if got := f.unreactions[0]; got != [4]string{"chan", "m1", "\U0001F426", "bot"} {
+	if got := f.unreactions[0]; got != [3]string{chanID, m1, "\U0001F426"} {
 		t.Errorf("Unreact passed %v", got)
 	}
 }
 
 func TestUnreactRespectsTheIgnoreListAndReportsFailure(t *testing.T) {
 	f := &fakeSession{}
-	if g := newGuard(f, allowAll{}, "quiet"); g.Unreact("quiet", "m", "x", "bot") {
+	if g := newGuard(f, allowAll{}, quiet); g.Unreact(quiet, mID, "x") {
 		t.Error("removed a reaction in an ignored channel")
 	}
 
 	f2 := &fakeSession{unreactErr: errors.New("gone")}
-	if g := newGuard(f2, allowAll{}); g.Unreact("chan", "m", "x", "bot") {
+	if g := newGuard(f2, allowAll{}); g.Unreact(chanID, mID, "x") {
 		t.Error("a failed removal reported success")
 	}
 }
@@ -444,7 +487,7 @@ func TestAnEmbedSendCarriesTheSameSuppressionOnTheWire(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if _, ok := g.SendEmbed("c1", &discordgo.MessageEmbed{
+	if _, ok := g.SendEmbed(c1, discord.Embed{
 		Title:       "Weekly Leaderboard",
 		Description: "one line about <@123>",
 	}); !ok {
@@ -481,20 +524,20 @@ func TestAnEmbedSendCarriesTheSameSuppressionOnTheWire(t *testing.T) {
 // of the struct it landed in is an accident of how the caller built it.
 func TestTheGateReadsEveryTextFieldOfAnEmbed(t *testing.T) {
 	// One embed per field, each carrying the bad word in a different place.
-	cases := map[string]*discordgo.MessageEmbed{
+	cases := map[string]discord.Embed{
 		"title":       {Title: "NOPE"},
 		"description": {Description: "NOPE"},
-		"author":      {Title: "ok", Author: &discordgo.MessageEmbedAuthor{Name: "NOPE"}},
-		"footer":      {Title: "ok", Footer: &discordgo.MessageEmbedFooter{Text: "NOPE"}},
-		"field name":  {Title: "ok", Fields: []*discordgo.MessageEmbedField{{Name: "NOPE", Value: "v"}}},
-		"field value": {Title: "ok", Fields: []*discordgo.MessageEmbedField{{Name: "n", Value: "NOPE"}}},
+		"author":      {Title: "ok", Author: &discord.EmbedAuthor{Name: "NOPE"}},
+		"footer":      {Title: "ok", Footer: &discord.EmbedFooter{Text: "NOPE"}},
+		"field name":  {Title: "ok", Fields: []discord.EmbedField{{Name: "NOPE", Value: "v"}}},
+		"field value": {Title: "ok", Fields: []discord.EmbedField{{Name: "n", Value: "NOPE"}}},
 	}
 
 	for where, embed := range cases {
 		f := &fakeSession{}
 		g := newGuard(f, blockMatching{bad: "NOPE"})
 
-		if _, ok := g.SendEmbed("c1", embed); ok {
+		if _, ok := g.SendEmbed(c1, embed); ok {
 			t.Errorf("an embed with the blocked word in its %s was sent anyway", where)
 		}
 		if len(f.sends) != 0 {
@@ -503,17 +546,17 @@ func TestTheGateReadsEveryTextFieldOfAnEmbed(t *testing.T) {
 	}
 }
 
-// A nil embed is refused rather than dereferenced. Discord would reject an empty send anyway,
-// and a caller reaching here with nothing has already decided to stay silent.
-func TestANilEmbedIsRefused(t *testing.T) {
+// An empty embed is refused rather than sent. Discord would reject an empty send anyway, and
+// a caller reaching here with nothing has already decided to stay silent.
+func TestAnEmptyEmbedIsRefused(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if _, ok := g.SendEmbed("c1", nil); ok {
-		t.Error("a nil embed was sent")
+	if _, ok := g.SendEmbed(c1, discord.Embed{}); ok {
+		t.Error("an empty embed was sent")
 	}
 	if len(f.sends) != 0 {
-		t.Error("a nil embed reached the session")
+		t.Error("an empty embed reached the session")
 	}
 }
 
@@ -522,9 +565,9 @@ func TestANilEmbedIsRefused(t *testing.T) {
 // reply path.
 func TestAnIgnoredChannelRefusesAnEmbed(t *testing.T) {
 	f := &fakeSession{}
-	g := newGuard(f, allowAll{}, "c-quiet")
+	g := newGuard(f, allowAll{}, cQuiet)
 
-	if _, ok := g.SendEmbed("c-quiet", &discordgo.MessageEmbed{Title: "hello"}); ok {
+	if _, ok := g.SendEmbed(cQuiet, discord.Embed{Title: "hello"}); ok {
 		t.Error("an embed was sent into an ignored channel")
 	}
 	if len(f.sends) != 0 {
@@ -551,7 +594,8 @@ func TestPresenceIsContentGated(t *testing.T) {
 		t.Fatalf("got %d presence updates, want 1", len(f.presences))
 	}
 	if len(f.presences[0].Activities) != 1 ||
-		f.presences[0].Activities[0].Name != "watching 1,204,553 n-grams" {
+		f.presences[0].Activities[0].Name != "watching 1,204,553 n-grams" ||
+		f.presences[0].Activities[0].Type != discord.ActivityTypeWatching {
 		t.Errorf("presence data is wrong: %+v", f.presences[0])
 	}
 }
@@ -605,7 +649,7 @@ func TestAnEphemeralResponseIsStillGated(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, &blockAll{})
 
-	i := &discordgo.Interaction{ChannelID: "c1"}
+	i := &Interaction{ChannelID: c1}
 	if g.Respond(i, "anything at all", true) {
 		t.Error("an ephemeral response was sent past a refusing gate")
 	}
@@ -623,14 +667,14 @@ func TestAResponseSuppressesMentions(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if !g.Respond(&discordgo.Interaction{ChannelID: "c1"}, "hello", true) {
+	if !g.Respond(&Interaction{ChannelID: c1}, "hello", true) {
 		t.Fatal("Respond refused an ordinary message")
 	}
 	if len(f.responses) != 1 {
 		t.Fatalf("responses = %d, want 1", len(f.responses))
 	}
 
-	data := f.responses[0].Data
+	data := msgCreate(t, f.responses[0])
 	if data.AllowedMentions == nil {
 		t.Fatal("the response carries no AllowedMentions, so Discord parses every mention in it")
 	}
@@ -644,7 +688,7 @@ func TestAResponseSuppressesMentions(t *testing.T) {
 	if am.RepliedUser {
 		t.Error("RepliedUser is true")
 	}
-	if data.Flags&discordgo.MessageFlagsEphemeral == 0 {
+	if data.Flags&discord.MessageFlagEphemeral == 0 {
 		t.Error("the ephemeral flag was not set, so a private answer went to the whole channel")
 	}
 }
@@ -655,10 +699,10 @@ func TestAPublicResponseIsNotEphemeral(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if !g.Respond(&discordgo.Interaction{ChannelID: "c1"}, "hello", false) {
+	if !g.Respond(&Interaction{ChannelID: c1}, "hello", false) {
 		t.Fatal("Respond refused an ordinary message")
 	}
-	if f.responses[0].Data.Flags&discordgo.MessageFlagsEphemeral != 0 {
+	if msgCreate(t, f.responses[0]).Flags&discord.MessageFlagEphemeral != 0 {
 		t.Error("a response asked to be public was sent ephemeral")
 	}
 }
@@ -667,12 +711,12 @@ func TestAPublicResponseIsNotEphemeral(t *testing.T) {
 // the whole bot, and a slash command is a way into a channel like any other.
 func TestAResponseInAnIgnoredChannelIsRefused(t *testing.T) {
 	f := &fakeSession{}
-	g := newGuard(f, allowAll{}, "c1")
+	g := newGuard(f, allowAll{}, c1)
 
-	if g.Respond(&discordgo.Interaction{ChannelID: "c1"}, "hello", true) {
+	if g.Respond(&Interaction{ChannelID: c1}, "hello", true) {
 		t.Error("a response was sent into an ignored channel")
 	}
-	if g.Respond(&discordgo.Interaction{ChannelID: "c1"}, "hello", false) {
+	if g.Respond(&Interaction{ChannelID: c1}, "hello", false) {
 		t.Error("a public response was sent into an ignored channel")
 	}
 	if len(f.responses) != 0 {
@@ -687,11 +731,11 @@ func TestARespondEmbedIsGatedOverEveryField(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, blockMatching{bad: "badword"})
 
-	embed := &discordgo.MessageEmbed{
+	embed := discord.Embed{
 		Title:  "fine",
-		Fields: []*discordgo.MessageEmbedField{{Name: "fine", Value: "badword"}},
+		Fields: []discord.EmbedField{{Name: "fine", Value: "badword"}},
 	}
-	if g.RespondEmbed(&discordgo.Interaction{ChannelID: "c1"}, embed, true) {
+	if g.RespondEmbed(&Interaction{ChannelID: c1}, embed, true) {
 		t.Error("an embed with a blocked word in a FIELD was responded with")
 	}
 	if len(f.responses) != 0 {
@@ -709,10 +753,10 @@ func TestANilInteractionIsRefusedRatherThanPanicking(t *testing.T) {
 	if g.Respond(nil, "hello", true) {
 		t.Error("a nil interaction was answered")
 	}
-	if g.RespondEmbed(nil, &discordgo.MessageEmbed{Title: "x"}, true) {
+	if g.RespondEmbed(nil, discord.Embed{Title: "x"}, true) {
 		t.Error("a nil interaction was answered with an embed")
 	}
-	if g.RespondEmbed(&discordgo.Interaction{ChannelID: "c1"}, nil, true) {
+	if g.RespondEmbed(&Interaction{ChannelID: c1}, discord.Embed{}, true) {
 		t.Error("a nil embed was sent")
 	}
 }
@@ -726,16 +770,14 @@ func TestRegisteringCommandsIsABulkOverwrite(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	cmds := []*discordgo.ApplicationCommand{{Name: "wordgame", Description: "start a puzzle"}}
-	if !g.RegisterCommands("app1", cmds) {
+	cmds := []discord.ApplicationCommandCreate{discord.SlashCommandCreate{Name: "wordgame", Description: "start a puzzle"}}
+	if !g.RegisterCommands(appID, cmds) {
 		t.Fatal("registration was refused")
 	}
-	if f.registeredApp != "app1" {
-		t.Errorf("registered against app %q, want app1", f.registeredApp)
-	}
-	if f.registeredGuild != "" {
-		t.Errorf("registered against guild %q, want global registration: per-guild means "+
-			"enumerating guilds and re-registering on every join", f.registeredGuild)
+	// Global, by construction: the session method is SetGlobalCommands. Per-guild would mean
+	// enumerating guilds and re-registering on every join.
+	if f.registeredApp != appID {
+		t.Errorf("registered against app %v, want %v", f.registeredApp, appID)
 	}
 	if len(f.registered) != 1 {
 		t.Errorf("registered %d commands, want 1", len(f.registered))
@@ -749,7 +791,7 @@ func TestRegisteringWithNoApplicationIDIsNamedRatherThanAttempted(t *testing.T) 
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if g.RegisterCommands("", []*discordgo.ApplicationCommand{{Name: "wordgame"}}) {
+	if g.RegisterCommands(0, []discord.ApplicationCommandCreate{discord.SlashCommandCreate{Name: "wordgame"}}) {
 		t.Error("registration was attempted with no application ID")
 	}
 	if f.registered != nil {
@@ -769,7 +811,7 @@ func TestRegisteringIsNotPauseGated(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, &blockAll{})
 
-	if !g.RegisterCommands("app1", []*discordgo.ApplicationCommand{{Name: "wordgame"}}) {
+	if !g.RegisterCommands(appID, []discord.ApplicationCommandCreate{discord.SlashCommandCreate{Name: "wordgame"}}) {
 		t.Error("registration was refused by the emit gate; a command definition is not " +
 			"user text, and a paused bot still needs its commands to be correct")
 	}
@@ -783,15 +825,15 @@ func TestRegisteringIsNotPauseGated(t *testing.T) {
 // board full of Discord nicknames. So it runs the same gate, over every text field, and the
 // same pause switch.
 func TestAComponentResponseIsGatedLikeEverythingElse(t *testing.T) {
-	i := &discordgo.Interaction{ChannelID: "c1"}
+	i := &Interaction{ChannelID: c1}
 
 	t.Run("a blocklisted word in a FIELD refuses the update", func(t *testing.T) {
 		f := &fakeSession{}
 		g := newGuard(f, blockMatching{bad: "exampleslur"})
 
-		embed := &discordgo.MessageEmbed{
+		embed := discord.Embed{
 			Title: "weekly leaderboard",
-			Fields: []*discordgo.MessageEmbedField{
+			Fields: []discord.EmbedField{
 				{Name: "scramble", Value: "1. exampleslur 40"},
 			},
 		}
@@ -805,9 +847,9 @@ func TestAComponentResponseIsGatedLikeEverythingElse(t *testing.T) {
 
 	t.Run("the ignore list applies", func(t *testing.T) {
 		f := &fakeSession{}
-		g := newGuard(f, allowAll{}, "c1")
+		g := newGuard(f, allowAll{}, c1)
 
-		if g.UpdateEmbed(i, &discordgo.MessageEmbed{Title: "weekly leaderboard"}) {
+		if g.UpdateEmbed(i, discord.Embed{Title: "weekly leaderboard"}) {
 			t.Error("a button press answered in a channel the operator said not to post in")
 		}
 	})
@@ -822,30 +864,31 @@ func TestAComponentResponseReplacesTheMessage(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	embed := &discordgo.MessageEmbed{Title: "weekly leaderboard"}
-	buttons := []discordgo.MessageComponent{discordgo.ActionsRow{
-		Components: []discordgo.MessageComponent{
-			discordgo.Button{Label: "next", CustomID: "lb:local:2"},
+	embed := discord.Embed{Title: "weekly leaderboard"}
+	buttons := []discord.LayoutComponent{discord.ActionRowComponent{
+		Components: []discord.InteractiveComponent{
+			discord.NewSecondaryButton("next", "lb:local:2"),
 		},
 	}}
 	// A nil interaction is refused rather than dereferenced, like every other method here.
 	if g.UpdateEmbed(nil, embed, buttons...) {
 		t.Error("a nil interaction was answered")
 	}
-	if !g.UpdateEmbed(&discordgo.Interaction{ChannelID: "c1"}, embed, buttons...) {
+	if !g.UpdateEmbed(&Interaction{ChannelID: c1}, embed, buttons...) {
 		t.Fatal("UpdateEmbed refused an ordinary board")
 	}
 	if len(f.responses) != 1 {
 		t.Fatalf("responses = %d, want 1", len(f.responses))
 	}
-	if f.responses[0].Type != discordgo.InteractionResponseUpdateMessage {
+	if f.responses[0].Type != discord.InteractionResponseTypeUpdateMessage {
 		t.Errorf("response type = %v, want UpdateMessage: anything else posts a SECOND board "+
 			"under the first instead of paging the one that is there", f.responses[0].Type)
 	}
-	if len(f.responses[0].Data.Components) != 1 {
+	upd := msgUpdate(t, f.responses[0])
+	if upd.Components == nil || len(*upd.Components) != 1 {
 		t.Error("the buttons did not survive the update, so the board can be paged exactly once")
 	}
-	if f.responses[0].Data.AllowedMentions == nil {
+	if upd.AllowedMentions == nil {
 		t.Error("the update carries no AllowedMentions, so Discord parses every mention in it")
 	}
 }
@@ -856,17 +899,17 @@ func TestAnEmbedEditIsGatedOverEveryField(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, blockMatching{bad: "exampleslur"})
 
-	embed := &discordgo.MessageEmbed{
+	embed := discord.Embed{
 		Title:  "wheel",
-		Fields: []*discordgo.MessageEmbedField{{Name: "players", Value: "exampleslur 600"}},
+		Fields: []discord.EmbedField{{Name: "players", Value: "exampleslur 600"}},
 	}
-	if g.EditEmbed("c1", "m1", embed) {
+	if g.EditEmbed(c1, m1, embed) {
 		t.Error("a nickname carrying a blocked word was painted onto the card")
 	}
 	if len(f.edits) != 0 {
 		t.Errorf("the refused edit reached Discord anyway: %v", f.edits)
 	}
-	if g.EditEmbed("c1", "m1", nil) {
+	if g.EditEmbed(c1, m1, discord.Embed{}) {
 		t.Error("a nil embed was sent")
 	}
 }
@@ -875,7 +918,7 @@ func TestAnEmbedEditSuppressesMentionsOnTheWire(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if !g.EditEmbed("c1", "m1", &discordgo.MessageEmbed{Description: "now about <@123>"}) {
+	if !g.EditEmbed(c1, m1, discord.Embed{Description: "now about <@123>"}) {
 		t.Fatal("EditEmbed reported failure")
 	}
 	raw, err := json.Marshal(f.edits[0])
@@ -885,8 +928,8 @@ func TestAnEmbedEditSuppressesMentionsOnTheWire(t *testing.T) {
 	if !strings.Contains(string(raw), `"parse":[]`) {
 		t.Errorf("an embed edit must suppress mentions like a send: %s", raw)
 	}
-	if f.edits[0].ID != "m1" || f.edits[0].Channel != "c1" {
-		t.Errorf("edited %s/%s", f.edits[0].Channel, f.edits[0].ID)
+	if f.editIDs[0] != [2]string{c1, m1} {
+		t.Errorf("edited %v", f.editIDs[0])
 	}
 }
 
@@ -896,7 +939,7 @@ func TestAnEmbedEditWithNoComponentsClearsTheButtons(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if !g.EditEmbed("c1", "m1", &discordgo.MessageEmbed{Title: "wheel: game over"}) {
+	if !g.EditEmbed(c1, m1, discord.Embed{Title: "wheel: game over"}) {
 		t.Fatal("EditEmbed reported failure")
 	}
 	raw, _ := json.Marshal(f.edits[0])
@@ -904,10 +947,10 @@ func TestAnEmbedEditWithNoComponentsClearsTheButtons(t *testing.T) {
 		t.Errorf("an edit with no components left the old buttons in place: %s", raw)
 	}
 
-	row := discordgo.ActionsRow{Components: []discordgo.MessageComponent{
-		discordgo.Button{Label: "spin", CustomID: "wof:spin:1"},
+	row := discord.ActionRowComponent{Components: []discord.InteractiveComponent{
+		discord.NewSecondaryButton("spin", "wof:spin:1"),
 	}}
-	g.EditEmbed("c1", "m1", &discordgo.MessageEmbed{Title: "wheel"}, row)
+	g.EditEmbed(c1, m1, discord.Embed{Title: "wheel"}, row)
 	if got := *f.edits[1].Components; len(got) != 1 {
 		t.Errorf("components = %v, want the one row", got)
 	}
@@ -915,9 +958,9 @@ func TestAnEmbedEditWithNoComponentsClearsTheButtons(t *testing.T) {
 
 func TestAnEmbedEditInAnIgnoredChannelIsRefused(t *testing.T) {
 	f := &fakeSession{}
-	g := newGuard(f, allowAll{}, "c1")
+	g := newGuard(f, allowAll{}, c1)
 
-	if g.EditEmbed("c1", "m1", &discordgo.MessageEmbed{Title: "wheel"}) {
+	if g.EditEmbed(c1, m1, discord.Embed{Title: "wheel"}) {
 		t.Error("repainted a card in a channel the operator said not to post in")
 	}
 	if len(f.edits) != 0 {
@@ -929,7 +972,7 @@ func TestAFailedEmbedEditIsReported(t *testing.T) {
 	f := &fakeSession{editErr: errors.New("unknown message")}
 	g := newGuard(f, allowAll{})
 
-	if g.EditEmbed("c1", "m1", &discordgo.MessageEmbed{Title: "wheel"}) {
+	if g.EditEmbed(c1, m1, discord.Embed{Title: "wheel"}) {
 		t.Error("a failed edit reported success, so the caller would believe a deleted card is on screen")
 	}
 }
@@ -941,8 +984,8 @@ func TestAModalIsPauseGated(t *testing.T) {
 	gate := &blockAll{}
 	g := newGuard(f, gate)
 
-	if g.RespondModal(&discordgo.Interaction{ChannelID: "c1"}, "wof:cons:3", "call a consonant",
-		discordgo.TextInput{CustomID: "t", Label: "letter"}) {
+	if g.RespondModal(&Interaction{ChannelID: c1}, "wof:cons:3", "call a consonant",
+		Input{Label: "letter", Text: discord.TextInputComponent{CustomID: "t"}}) {
 		t.Error("a modal opened while the gate refused everything")
 	}
 	if gate.calls == 0 || len(f.responses) != 0 {
@@ -952,10 +995,10 @@ func TestAModalIsPauseGated(t *testing.T) {
 
 func TestAModalInAnIgnoredChannelIsRefused(t *testing.T) {
 	f := &fakeSession{}
-	g := newGuard(f, allowAll{}, "c1")
+	g := newGuard(f, allowAll{}, c1)
 
-	if g.RespondModal(&discordgo.Interaction{ChannelID: "c1"}, "wof:cons:3", "call a consonant",
-		discordgo.TextInput{CustomID: "t", Label: "letter"}) {
+	if g.RespondModal(&Interaction{ChannelID: c1}, "wof:cons:3", "call a consonant",
+		Input{Label: "letter", Text: discord.TextInputComponent{CustomID: "t"}}) {
 		t.Error("a modal opened in an ignored channel")
 	}
 }
@@ -966,28 +1009,33 @@ func TestAModalIsTypeNine(t *testing.T) {
 	f := &fakeSession{}
 	g := newGuard(f, allowAll{})
 
-	if g.RespondModal(nil, "id", "title", discordgo.TextInput{CustomID: "t"}) {
+	if g.RespondModal(nil, "id", "title", Input{Text: discord.TextInputComponent{CustomID: "t"}}) {
 		t.Error("a nil interaction was answered")
 	}
-	if g.RespondModal(&discordgo.Interaction{ChannelID: "c1"}, "id", "title") {
+	if g.RespondModal(&Interaction{ChannelID: c1}, "id", "title") {
 		t.Error("a modal with no inputs was opened")
 	}
-	ok := g.RespondModal(&discordgo.Interaction{ChannelID: "c1"}, "wof:solve:4", "solve the puzzle",
-		discordgo.TextInput{CustomID: "t", Label: "answer", MaxLength: 60},
-		discordgo.TextInput{CustomID: "u", Label: "second"})
+	ok := g.RespondModal(&Interaction{ChannelID: c1}, "wof:solve:4", "solve the puzzle",
+		Input{Label: "answer", Text: discord.TextInputComponent{CustomID: "t", MaxLength: 60}},
+		Input{Label: "second", Text: discord.TextInputComponent{CustomID: "u"}})
 	if !ok || len(f.responses) != 1 {
 		t.Fatalf("ok %v responses %d", ok, len(f.responses))
 	}
 	r := f.responses[0]
-	if r.Type != discordgo.InteractionResponseModal || r.Data.CustomID != "wof:solve:4" || r.Data.Title != "solve the puzzle" {
+	m, ok := r.Data.(discord.ModalCreate)
+	if r.Type != discord.InteractionResponseTypeModal || !ok || m.CustomID != "wof:solve:4" || m.Title != "solve the puzzle" {
 		t.Fatalf("response %+v", r)
 	}
-	if len(r.Data.Components) != 2 {
-		t.Fatalf("%d rows, want one per input", len(r.Data.Components))
+	if len(m.Components) != 2 {
+		t.Fatalf("%d rows, want one per input", len(m.Components))
 	}
-	for _, c := range r.Data.Components {
-		if row, ok := c.(discordgo.ActionsRow); !ok || len(row.Components) != 1 {
-			t.Fatalf("row %#v", c)
+	for k, c := range m.Components {
+		label, ok := c.(discord.LabelComponent)
+		if !ok || label.Label != []string{"answer", "second"}[k] {
+			t.Fatalf("row %#v, want a labelled input", c)
+		}
+		if _, ok := label.Component.(discord.TextInputComponent); !ok {
+			t.Fatalf("label holds %T, want the text input", label.Component)
 		}
 	}
 }
@@ -995,7 +1043,7 @@ func TestAModalIsTypeNine(t *testing.T) {
 func TestAFailedModalIsReported(t *testing.T) {
 	f := &fakeSession{respondErr: errors.New("unknown interaction")}
 	g := newGuard(f, allowAll{})
-	if g.RespondModal(&discordgo.Interaction{ChannelID: "c1"}, "id", "title", discordgo.TextInput{CustomID: "t"}) {
+	if g.RespondModal(&Interaction{ChannelID: c1}, "id", "title", Input{Text: discord.TextInputComponent{CustomID: "t"}}) {
 		t.Error("a failed modal reported success")
 	}
 }
@@ -1009,25 +1057,25 @@ func TestAcknowledgeIsTypeSixAndSaysNothing(t *testing.T) {
 	if g.Acknowledge(nil) {
 		t.Error("a nil interaction was answered")
 	}
-	if !g.Acknowledge(&discordgo.Interaction{ChannelID: "c1"}) {
+	if !g.Acknowledge(&Interaction{ChannelID: c1}) {
 		t.Fatal("Acknowledge refused under a gate that refuses text: it carries none")
 	}
 	if gate.calls != 0 {
 		t.Error("the content gate was consulted for a response with no content")
 	}
-	if r := f.responses[0]; r.Type != discordgo.InteractionResponseDeferredMessageUpdate || r.Data != nil {
+	if r := f.responses[0]; r.Type != discord.InteractionResponseTypeDeferredUpdateMessage || r.Data != nil {
 		t.Fatalf("response %+v", r)
 	}
 	f.respondErr = errors.New("unknown interaction")
-	if g.Acknowledge(&discordgo.Interaction{ChannelID: "c1"}) {
+	if g.Acknowledge(&Interaction{ChannelID: c1}) {
 		t.Error("a failed acknowledge reported success")
 	}
 }
 
 func TestAcknowledgeRespectsTheIgnoreList(t *testing.T) {
 	f := &fakeSession{}
-	g := newGuard(f, allowAll{}, "c1")
-	if g.Acknowledge(&discordgo.Interaction{ChannelID: "c1"}) || len(f.responses) != 0 {
+	g := newGuard(f, allowAll{}, c1)
+	if g.Acknowledge(&Interaction{ChannelID: c1}) || len(f.responses) != 0 {
 		t.Error("acknowledged a press in an ignored channel")
 	}
 }
@@ -1036,21 +1084,117 @@ func TestAcknowledgeRespectsTheIgnoreList(t *testing.T) {
 // read but not send, and each reply there was a 403 toward the invalid request limit
 // foundry's bots share. After one 403 the channel is left alone for refuseFor.
 func TestARefusedChannelIsLeftAlone(t *testing.T) {
-	f := &fakeSession{sendErr: &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusForbidden}}}
+	f := &fakeSession{sendErr: &rest.Error{Response: &http.Response{StatusCode: http.StatusForbidden}}}
 	g := newGuard(f, allowAll{})
 	for range 5 {
-		g.Send("chan", "caw")
+		g.Send(chanID, "caw")
 	}
 	if len(f.sends) != 1 {
 		t.Fatalf("%d sends reached Discord after a 403, want 1", len(f.sends))
 	}
-	if g.React("chan", "m1", "x") {
+	if g.React(chanID, m1, "x") {
 		t.Error("a reaction went out in a refused channel")
 	}
-	f.sendErr = &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusInternalServerError}}
-	g.Send("other", "caw")
-	g.Send("other", "caw")
+	f.sendErr = &rest.Error{Response: &http.Response{StatusCode: http.StatusInternalServerError}}
+	g.Send(other, "caw")
+	g.Send(other, "caw")
 	if len(f.sends) != 3 {
 		t.Errorf("a 500 shut a channel: %d sends", len(f.sends))
+	}
+}
+
+
+// ---------------------------------------------------------------- Components V2 cards
+
+func card(text ...string) []discord.LayoutComponent {
+	subs := make([]discord.ContainerSubComponent, 0, len(text))
+	for _, t := range text {
+		subs = append(subs, discord.NewTextDisplay(t))
+	}
+	return []discord.LayoutComponent{discord.NewContainer(subs...)}
+}
+
+// A card is gated on every text display inside it, and goes out flagged as V2 with mentions
+// suppressed on the wire.
+func TestACardIsGatedAndFlagged(t *testing.T) {
+	f := &fakeSession{}
+	g := newGuard(f, blockMatching{bad: "NOPE"})
+
+	if _, ok := g.SendCard(c1, card("fine", "NOPE")...); ok || len(f.sends) != 0 {
+		t.Fatal("a card with a blocked text display was sent")
+	}
+	if _, ok := g.SendCard(c1, card("draw", "<@123>")...); !ok {
+		t.Fatal("an ordinary card was refused")
+	}
+	sent := f.sends[0]
+	if !sent.Flags.Has(discord.MessageFlagIsComponentsV2) {
+		t.Error("a card went out without the V2 flag, so Discord rejects its components")
+	}
+	raw, _ := json.Marshal(sent)
+	if !strings.Contains(string(raw), `"parse":[]`) {
+		t.Errorf("a card must suppress mentions like a send: %s", raw)
+	}
+	if g.EditCard(c1, m1, card("NOPE")...) || len(f.edits) != 0 {
+		t.Error("an edit to a blocked card went out")
+	}
+}
+
+// A section's text is gated too, not only a container's top level.
+func TestTheGateReadsTextInsideASection(t *testing.T) {
+	sec := discord.NewSection(discord.NewTextDisplay("NOPE")).WithAccessory(discord.NewSecondaryButton("go", "x"))
+	got := componentText([]discord.LayoutComponent{discord.NewContainer(sec)})
+	if !strings.Contains(got, "NOPE") {
+		t.Errorf("section text never reached the gate: %q", got)
+	}
+}
+
+// EditCardAt reports the time Discord stamped on the edit, which is what Quickdraw judges
+// every shot against, and reports failure rather than a zero time when there is none.
+func TestAnEditReportsDiscordsStamp(t *testing.T) {
+	stamp := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	f := &fakeSession{editedAt: &stamp}
+	g := newGuard(f, allowAll{})
+	at, ok := g.EditCardAt(c1, m1, card("DRAW")...)
+	if !ok || !at.Equal(stamp) {
+		t.Fatalf("got %v %v, want Discord's stamp", at, ok)
+	}
+	if f.edits[0].Flags == nil || !f.edits[0].Flags.Has(discord.MessageFlagIsComponentsV2) {
+		t.Error("the edit dropped the V2 flag")
+	}
+
+	f.editedAt = nil
+	if _, ok := g.EditCardAt(c1, m1, card("DRAW")...); ok {
+		t.Error("an edit with no stamp reported one")
+	}
+}
+
+// A response card is V2 and keeps the ephemeral flag alongside it.
+func TestAnEphemeralCardResponseKeepsBothFlags(t *testing.T) {
+	f := &fakeSession{}
+	g := newGuard(f, allowAll{})
+	if !g.RespondCard(&Interaction{ChannelID: c1}, true, card("you're in")...) {
+		t.Fatal("refused")
+	}
+	d := msgCreate(t, f.responses[0])
+	if !d.Flags.Has(discord.MessageFlagIsComponentsV2) || !d.Flags.Has(discord.MessageFlagEphemeral) {
+		t.Errorf("flags %v", d.Flags)
+	}
+	if !g.UpdateCard(&Interaction{ChannelID: c1}, card("steady")...) {
+		t.Fatal("update refused")
+	}
+	if f.responses[1].Type != discord.InteractionResponseTypeUpdateMessage {
+		t.Errorf("a card update posted a new message instead of replacing the card")
+	}
+}
+
+// An ID that is not a snowflake asks Discord nothing.
+func TestANonSnowflakeAsksDiscordNothing(t *testing.T) {
+	f := &fakeSession{}
+	g := newGuard(f, allowAll{})
+	if _, ok := g.Send("general", "hi"); ok || len(f.sends) != 0 {
+		t.Error("a send with a non-snowflake channel reached Discord")
+	}
+	if _, ok := g.SendReply(c1, "hi", "nope"); ok || len(f.sends) != 0 {
+		t.Error("a reply to a non-snowflake message reached Discord")
 	}
 }

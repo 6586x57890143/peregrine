@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 )
 
 // fakeSession serves a fixed set of messages per channel and records what was asked for.
@@ -21,9 +24,9 @@ import (
 type fakeSession struct {
 	mu sync.Mutex
 
-	guilds   []*discordgo.UserGuild
-	channels map[string][]*discordgo.Channel // guild ID -> channels
-	messages map[string][]*discordgo.Message // channel ID -> messages, oldest first
+	guilds   []discord.OAuth2Guild
+	channels map[string][]discord.GuildChannel // guild ID -> channels
+	messages map[string][]discord.Message      // channel ID -> messages, oldest first
 
 	// calls counts ChannelMessages requests per channel, which is how the tests measure
 	// that the double scan is gone and that an idle channel is cheap.
@@ -36,30 +39,31 @@ type fakeSession struct {
 
 func newFake() *fakeSession {
 	return &fakeSession{
-		channels: map[string][]*discordgo.Channel{},
-		messages: map[string][]*discordgo.Message{},
+		channels: map[string][]discord.GuildChannel{},
+		messages: map[string][]discord.Message{},
 		calls:    map[string]int{},
 	}
 }
 
-func (f *fakeSession) UserGuilds(int, string, string, bool, ...discordgo.RequestOption) ([]*discordgo.UserGuild, error) {
+func (f *fakeSession) GetCurrentUserGuilds(string, snowflake.ID, snowflake.ID, int, int, bool, ...rest.RequestOpt) ([]discord.OAuth2Guild, error) {
 	if f.guildsErr != nil {
 		return nil, f.guildsErr
 	}
 	return f.guilds, nil
 }
 
-func (f *fakeSession) GuildChannels(guildID string, _ ...discordgo.RequestOption) ([]*discordgo.Channel, error) {
+func (f *fakeSession) GetGuildChannels(guildID snowflake.ID, _ ...rest.RequestOpt) ([]discord.GuildChannel, error) {
 	if f.channelsErr != nil {
 		return nil, f.channelsErr
 	}
-	return f.channels[guildID], nil
+	return f.channels[guildID.String()], nil
 }
 
-// ChannelMessages implements afterID paging: everything strictly newer than afterID,
+// GetMessages implements afterID paging: everything strictly newer than afterID,
 // returned NEWEST FIRST, capped at limit. That ordering is Discord's and it is why the
 // production code reverses each batch.
-func (f *fakeSession) ChannelMessages(channelID string, limit int, _, afterID, _ string, _ ...discordgo.RequestOption) ([]*discordgo.Message, error) {
+func (f *fakeSession) GetMessages(chID, _, _, afterID snowflake.ID, limit int, _ ...rest.RequestOpt) ([]discord.Message, error) {
+	channelID := chID.String()
 	f.mu.Lock()
 	f.calls[channelID]++
 	f.mu.Unlock()
@@ -68,9 +72,9 @@ func (f *fakeSession) ChannelMessages(channelID string, limit int, _, afterID, _
 		return nil, f.messagesErr
 	}
 
-	var newer []*discordgo.Message
+	var newer []discord.Message
 	for _, m := range f.messages[channelID] {
-		if afterID == "" || snowflakeLess(afterID, m.ID) {
+		if m.ID > afterID {
 			newer = append(newer, m)
 		}
 	}
@@ -132,14 +136,14 @@ func newLearner() *recordingLearner {
 	return &recordingLearner{seen: map[string]int{}}
 }
 
-func (l *recordingLearner) Learn(m *discordgo.Message, _ string) error {
+func (l *recordingLearner) Learn(m discord.Message, _ string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.err != nil {
 		return l.err
 	}
-	l.seen[m.ID]++
-	l.order = append(l.order, m.ID)
+	l.seen[m.ID.String()]++
+	l.order = append(l.order, m.ID.String())
 	return nil
 }
 
@@ -161,14 +165,44 @@ func (l *recordingLearner) total() int {
 
 // msg builds a message whose ID is a snowflake for the given time, so the fake's afterID
 // comparison and the production bootstrap logic agree about what is recent.
-func msg(at time.Time, seq int, content string) *discordgo.Message {
-	id := snowflakeAtSeq(at, seq)
-	return &discordgo.Message{
-		ID:        id,
+func msg(at time.Time, seq int, content string) discord.Message {
+	return discord.Message{
+		ID:        snowflake.MustParse(snowflakeAtSeq(at, seq)),
 		Content:   content,
-		Timestamp: at,
-		Author:    &discordgo.User{ID: "u1", Username: "human"},
+		CreatedAt: at,
+		Author:    discord.User{ID: 3001, Username: "human"},
 	}
+}
+
+// IDs for the fixture's guild and channels: the ingester parses them.
+const (
+	g1    = "1001"
+	c1    = "2001"
+	good  = "2002"
+	bad   = "2003"
+	textC = "2004"
+	voice = "2005"
+	cat   = "2006"
+)
+
+// channel builds a guild channel the way disgo does, from Discord's JSON: its fields are
+// unexported.
+func channel(id, name string, typ discord.ChannelType) discord.GuildChannel {
+	raw := fmt.Sprintf(`{"id":%q,"guild_id":%q,"name":%q,"type":%d}`, id, g1, name, typ)
+	var ch discord.UnmarshalChannel
+	if err := json.Unmarshal([]byte(raw), &ch); err != nil {
+		panic(err)
+	}
+	return ch.Channel.(discord.GuildChannel)
+}
+
+func text(id, name string) discord.GuildChannel {
+	return channel(id, name, discord.ChannelTypeGuildText)
+}
+
+// snowflakeLess reports whether decimal snowflake a is before b.
+func snowflakeLess(a, b string) bool {
+	return snowflake.MustParse(a) < snowflake.MustParse(b)
 }
 
 // snowflakeAtSeq is SnowflakeAt with the sequence bits set, so two messages in the same
@@ -181,18 +215,18 @@ func snowflakeAtSeq(t time.Time, seq int) string {
 	return fmt.Sprintf("%d", uint64(ms)<<22|uint64(seq))
 }
 
-func botMsg(at time.Time, seq int) *discordgo.Message {
+func botMsg(at time.Time, seq int) discord.Message {
 	m := msg(at, seq, "beep")
 	m.Author.Bot = true
 	return m
 }
 
 // fixture builds a one-guild, one-channel world with the given messages.
-func fixture(msgs ...*discordgo.Message) (*fakeSession, *memCursors, *recordingLearner) {
+func fixture(msgs ...discord.Message) (*fakeSession, *memCursors, *recordingLearner) {
 	f := newFake()
-	f.guilds = []*discordgo.UserGuild{{ID: "g1", Name: "guild"}}
-	f.channels["g1"] = []*discordgo.Channel{{ID: "c1", Name: "general", Type: discordgo.ChannelTypeGuildText}}
-	f.messages["c1"] = msgs
+	f.guilds = []discord.OAuth2Guild{{ID: 1001, Name: "guild"}}
+	f.channels[g1] = []discord.GuildChannel{text(c1, "general")}
+	f.messages[c1] = msgs
 	return f, newCursors(), newLearner()
 }
 
@@ -259,7 +293,7 @@ func TestOnlyNewMessagesAreLearnedOnALaterPass(t *testing.T) {
 
 	// Somebody says something new.
 	newer := msg(now.Add(-1*time.Minute), 2, "second")
-	f.messages["c1"] = append(f.messages["c1"], newer)
+	f.messages[c1] = append(f.messages[c1], newer)
 
 	second, err := in.Run(context.Background())
 	if err != nil {
@@ -268,11 +302,11 @@ func TestOnlyNewMessagesAreLearnedOnALaterPass(t *testing.T) {
 	if second.Learned != 1 {
 		t.Fatalf("second pass learned %d, want exactly the 1 new message", second.Learned)
 	}
-	if l.count(newer.ID) != 1 {
+	if l.count(newer.ID.String()) != 1 {
 		t.Error("the new message was not learned")
 	}
-	if l.count(older.ID) != 1 {
-		t.Errorf("the older message was learned %d times, want 1", l.count(older.ID))
+	if l.count(older.ID.String()) != 1 {
+		t.Errorf("the older message was learned %d times, want 1", l.count(older.ID.String()))
 	}
 }
 
@@ -293,10 +327,10 @@ func TestTheFirstPassIsBoundedByLookback(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 
-	if l.count(recent.ID) != 1 {
+	if l.count(recent.ID.String()) != 1 {
 		t.Error("a message inside the lookback was not learned")
 	}
-	if l.count(ancient.ID) != 0 {
+	if l.count(ancient.ID.String()) != 0 {
 		t.Error("a message from before the lookback was learned on the bootstrap pass; the " +
 			"lookback is what stops the first pass walking the whole channel history")
 	}
@@ -315,12 +349,12 @@ func TestAnIdleChannelCostsOneCall(t *testing.T) {
 	if _, err := in.Run(context.Background()); err != nil {
 		t.Fatalf("first pass: %v", err)
 	}
-	callsAfterFirst := f.callCount("c1")
+	callsAfterFirst := f.callCount(c1)
 
 	if _, err := in.Run(context.Background()); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
-	idleCalls := f.callCount("c1") - callsAfterFirst
+	idleCalls := f.callCount(c1) - callsAfterFirst
 
 	if idleCalls != 1 {
 		t.Errorf("an idle channel cost %d requests, want exactly 1. The count-then-fetch "+
@@ -343,7 +377,7 @@ func TestMessagesAreLearnedOldestFirst(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 
-	want := []string{a.ID, b.ID, cc.ID}
+	want := []string{a.ID.String(), b.ID.String(), cc.ID.String()}
 	if len(l.order) != len(want) {
 		t.Fatalf("learned %d messages, want %d", len(l.order), len(want))
 	}
@@ -358,7 +392,7 @@ func TestMessagesAreLearnedOldestFirst(t *testing.T) {
 // which is where an afterID loop that failed to advance would spin forever.
 func TestPagingWalksEveryMessage(t *testing.T) {
 	now := time.Now()
-	var msgs []*discordgo.Message
+	var msgs []discord.Message
 	for i := range 25 {
 		msgs = append(msgs, msg(now.Add(-time.Duration(30-i)*time.Minute), i+1, "m"))
 	}
@@ -376,13 +410,13 @@ func TestPagingWalksEveryMessage(t *testing.T) {
 		t.Errorf("learned %d of 25 messages across pages", st.Learned)
 	}
 	for _, m := range msgs {
-		if l.count(m.ID) != 1 {
-			t.Errorf("message %s learned %d times", m.ID, l.count(m.ID))
+		if l.count(m.ID.String()) != 1 {
+			t.Errorf("message %s learned %d times", m.ID, l.count(m.ID.String()))
 		}
 	}
 	// Three full-or-partial pages: 10, 10, 5. The fourth is not needed because the third
 	// came back short.
-	if got := f.callCount("c1"); got != 3 {
+	if got := f.callCount(c1); got != 3 {
 		t.Errorf("made %d requests for 25 messages at page size 10, want 3", got)
 	}
 }
@@ -409,17 +443,17 @@ func TestTheCursorAdvancesPastBotMessagesToo(t *testing.T) {
 		t.Errorf("skipped %d, want 2", st.Skipped)
 	}
 
-	got, _ := c.Cursor("g1", "c1")
+	got, _ := c.Cursor(g1, c1)
 	if got == "" {
 		t.Fatal("the cursor did not advance past a page of bot messages, so they will be " +
 			"re-requested on every pass forever")
 	}
 
-	callsBefore := f.callCount("c1")
+	callsBefore := f.callCount(c1)
 	if _, err := in.Run(context.Background()); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
-	if f.callCount("c1")-callsBefore != 1 {
+	if f.callCount(c1)-callsBefore != 1 {
 		t.Error("the second pass re-paged the bot messages")
 	}
 }
@@ -430,13 +464,13 @@ func TestTheCursorAdvancesPastBotMessagesToo(t *testing.T) {
 // route.
 func TestCursorNeverGoesBackwards(t *testing.T) {
 	c := newCursors()
-	if err := c.SetCursor("g1", "c1", "2000"); err != nil {
+	if err := c.SetCursor(g1, c1, "2000"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SetCursor("g1", "c1", "1000"); err != nil {
+	if err := c.SetCursor(g1, c1, "1000"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := c.Cursor("g1", "c1"); got != "2000" {
+	if got, _ := c.Cursor(g1, c1); got != "2000" {
 		t.Errorf("cursor moved backwards to %q", got)
 	}
 }
@@ -479,7 +513,7 @@ func TestSnowflakeAtClampsBeforeTheDiscordEpoch(t *testing.T) {
 func TestAForbiddenChannelIsSkippedQuietly(t *testing.T) {
 	now := time.Now()
 	f, c, l := fixture(msg(now.Add(-5*time.Minute), 1, "hello"))
-	f.messagesErr = &discordgo.RESTError{
+	f.messagesErr = &rest.Error{
 		Response: &http.Response{StatusCode: http.StatusForbidden},
 	}
 
@@ -501,7 +535,7 @@ func TestAForbiddenChannelIsSkippedQuietly(t *testing.T) {
 func TestAForbiddenChannelIsNotAskedAgain(t *testing.T) {
 	now := time.Now()
 	f, c, l := fixture(msg(now.Add(-5*time.Minute), 1, "hello"))
-	f.messagesErr = &discordgo.RESTError{
+	f.messagesErr = &rest.Error{
 		Response: &http.Response{StatusCode: http.StatusForbidden},
 	}
 	in := New(f, c, l, nil, opts())
@@ -525,13 +559,13 @@ func TestAForbiddenChannelIsNotAskedAgain(t *testing.T) {
 func TestAFailingChannelDoesNotStopTheOthers(t *testing.T) {
 	now := time.Now()
 	f := newFake()
-	f.guilds = []*discordgo.UserGuild{{ID: "g1", Name: "guild"}}
-	f.channels["g1"] = []*discordgo.Channel{
-		{ID: "good", Name: "good", Type: discordgo.ChannelTypeGuildText},
-		{ID: "bad", Name: "bad", Type: discordgo.ChannelTypeGuildText},
+	f.guilds = []discord.OAuth2Guild{{ID: 1001, Name: "guild"}}
+	f.channels[g1] = []discord.GuildChannel{
+		text(good, good),
+		text(bad, bad),
 	}
-	f.messages["good"] = []*discordgo.Message{msg(now.Add(-5*time.Minute), 1, "hello")}
-	f.messages["bad"] = []*discordgo.Message{msg(now.Add(-5*time.Minute), 2, "unreadable")}
+	f.messages[good] = []discord.Message{msg(now.Add(-5*time.Minute), 1, "hello")}
+	f.messages[bad] = []discord.Message{msg(now.Add(-5*time.Minute), 2, "unreadable")}
 
 	l := newLearner()
 	l.err = errors.New("gate refused")
@@ -546,7 +580,7 @@ func TestAFailingChannelDoesNotStopTheOthers(t *testing.T) {
 	if st.Errors != 2 {
 		t.Errorf("counted %d learn errors, want 2 (one per channel)", st.Errors)
 	}
-	if f.callCount("good") == 0 || f.callCount("bad") == 0 {
+	if f.callCount(good) == 0 || f.callCount(bad) == 0 {
 		t.Error("one channel was never attempted, so a failure in the other abandoned it")
 	}
 }
@@ -555,11 +589,11 @@ func TestAFailingChannelDoesNotStopTheOthers(t *testing.T) {
 // for them earns a 400 per channel per pass.
 func TestOnlyTextChannelsAreWalked(t *testing.T) {
 	f := newFake()
-	f.guilds = []*discordgo.UserGuild{{ID: "g1", Name: "guild"}}
-	f.channels["g1"] = []*discordgo.Channel{
-		{ID: "text", Name: "text", Type: discordgo.ChannelTypeGuildText},
-		{ID: "voice", Name: "voice", Type: discordgo.ChannelTypeGuildVoice},
-		{ID: "cat", Name: "cat", Type: discordgo.ChannelTypeGuildCategory},
+	f.guilds = []discord.OAuth2Guild{{ID: 1001, Name: "guild"}}
+	f.channels[g1] = []discord.GuildChannel{
+		text(textC, "text"),
+		channel(voice, voice, discord.ChannelTypeGuildVoice),
+		channel(cat, cat, discord.ChannelTypeGuildCategory),
 		nil,
 	}
 
@@ -567,7 +601,7 @@ func TestOnlyTextChannelsAreWalked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if f.callCount("voice") != 0 || f.callCount("cat") != 0 {
+	if f.callCount(voice) != 0 || f.callCount(cat) != 0 {
 		t.Error("a non-text channel was paged")
 	}
 	if st.Channels != 1 {
@@ -593,7 +627,7 @@ func TestGuildFetchFailureIsReported(t *testing.T) {
 // a bounded budget to notice.
 func TestACancelledContextStopsThePass(t *testing.T) {
 	now := time.Now()
-	var msgs []*discordgo.Message
+	var msgs []discord.Message
 	for i := range 50 {
 		msgs = append(msgs, msg(now.Add(-time.Duration(60-i)*time.Minute), i+1, "m"))
 	}
@@ -627,7 +661,7 @@ func TestCursorReadFailureSkipsTheChannel(t *testing.T) {
 		t.Error("a channel whose cursor could not be read was ingested anyway, which " +
 			"re-learns from the lookback bound and double-counts")
 	}
-	if f.callCount("c1") != 0 {
+	if f.callCount(c1) != 0 {
 		t.Error("the channel was paged despite an unreadable cursor")
 	}
 }
@@ -655,12 +689,11 @@ func TestOptionsDefaultsCannotProduceANoOpPass(t *testing.T) {
 }
 
 func TestNewestIDComparesNumericallyNotLexically(t *testing.T) {
-	batch := []*discordgo.Message{
-		{ID: "9999999999999999"},   // 16 digits
-		{ID: "10000000000000000"},  // 17 digits, larger
-		{ID: "100000000000000000"}, // 18 digits, largest
-		nil,
-		{ID: ""},
+	batch := []discord.Message{
+		{ID: 9999999999999999},   // 16 digits
+		{ID: 10000000000000000},  // 17 digits, larger
+		{ID: 100000000000000000}, // 18 digits, largest
+		{},
 	}
 	if got := newestID(batch); got != "100000000000000000" {
 		t.Errorf("newestID = %q, want the numerically largest. A plain string comparison "+
@@ -682,13 +715,11 @@ func TestManyGuildsAndChannelsConcurrently(t *testing.T) {
 
 	const guilds, channels, msgs = 6, 5, 4
 	for gi := range guilds {
-		gid := fmt.Sprintf("g%d", gi)
-		f.guilds = append(f.guilds, &discordgo.UserGuild{ID: gid, Name: gid})
+		gid := strconv.Itoa(1100 + gi)
+		f.guilds = append(f.guilds, discord.OAuth2Guild{ID: snowflake.MustParse(gid), Name: gid})
 		for ci := range channels {
-			cid := fmt.Sprintf("%s-c%d", gid, ci)
-			f.channels[gid] = append(f.channels[gid], &discordgo.Channel{
-				ID: cid, Name: cid, Type: discordgo.ChannelTypeGuildText,
-			})
+			cid := strconv.Itoa(2100 + gi*10 + ci)
+			f.channels[gid] = append(f.channels[gid], text(cid, cid))
 			for mi := range msgs {
 				// Unique sequence bits per message so IDs never collide across channels.
 				seq := (gi*channels+ci)*msgs + mi + 1
@@ -728,14 +759,14 @@ func TestManyGuildsAndChannelsConcurrently(t *testing.T) {
 // pass silently double-counts and nothing downstream can tell.
 func TestWalkStopsAtTheUntilBound(t *testing.T) {
 	f := newFake()
-	f.guilds = []*discordgo.UserGuild{{ID: "g1", Name: "guild"}}
-	f.channels["g1"] = []*discordgo.Channel{{ID: "c1", Name: "general", Type: discordgo.ChannelTypeGuildText}}
+	f.guilds = []discord.OAuth2Guild{{ID: 1001, Name: "guild"}}
+	f.channels[g1] = []discord.GuildChannel{text(c1, "general")}
 
 	base := time.Now().Add(-72 * time.Hour)
 	boundary := base.Add(2 * time.Hour)
 	for i := range 6 {
 		at := base.Add(time.Duration(i) * time.Hour)
-		f.messages["c1"] = append(f.messages["c1"], msg(at, i, "message "+strconv.Itoa(i)))
+		f.messages[c1] = append(f.messages[c1], msg(at, i, "message "+strconv.Itoa(i)))
 	}
 
 	rec := newLearner()
@@ -753,12 +784,12 @@ func TestWalkStopsAtTheUntilBound(t *testing.T) {
 		t.Fatalf("learned %d messages, want the 2 strictly older than the bound: %v",
 			got, rec.order)
 	}
-	for _, m := range f.messages["c1"] {
-		learned := rec.count(m.ID) > 0
-		wantLearned := m.Timestamp.Before(boundary)
+	for _, m := range f.messages[c1] {
+		learned := rec.count(m.ID.String()) > 0
+		wantLearned := m.CreatedAt.Before(boundary)
 		if learned != wantLearned {
 			t.Errorf("message at %s: learned=%v, want %v (bound %s)",
-				m.Timestamp.Format(time.RFC3339), learned, wantLearned,
+				m.CreatedAt.Format(time.RFC3339), learned, wantLearned,
 				boundary.Format(time.RFC3339))
 		}
 	}
@@ -768,12 +799,12 @@ func TestWalkStopsAtTheUntilBound(t *testing.T) {
 // every existing caller.
 func TestWalkWithNoUntilBoundIsUnchanged(t *testing.T) {
 	f := newFake()
-	f.guilds = []*discordgo.UserGuild{{ID: "g1", Name: "guild"}}
-	f.channels["g1"] = []*discordgo.Channel{{ID: "c1", Name: "general", Type: discordgo.ChannelTypeGuildText}}
+	f.guilds = []discord.OAuth2Guild{{ID: 1001, Name: "guild"}}
+	f.channels[g1] = []discord.GuildChannel{text(c1, "general")}
 
 	base := time.Now().Add(-72 * time.Hour)
 	for i := range 4 {
-		f.messages["c1"] = append(f.messages["c1"], msg(base.Add(time.Duration(i)*time.Hour), i, "m"))
+		f.messages[c1] = append(f.messages[c1], msg(base.Add(time.Duration(i)*time.Hour), i, "m"))
 	}
 
 	rec := newLearner()

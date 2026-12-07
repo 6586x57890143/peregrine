@@ -33,6 +33,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"log"
 	"math/rand/v2"
 	"path/filepath"
@@ -41,7 +42,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/bot"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/events"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
 
 	"github.com/6586x57890143/peregrine/internal/channels"
 	"github.com/6586x57890143/peregrine/internal/core"
@@ -57,7 +62,7 @@ import (
 
 // Guard is the send chokepoint.
 type Guard interface {
-	SendReply(channelID, content string, ref *discordgo.MessageReference) (*discordgo.Message, bool)
+	SendReply(channelID, content, replyTo string) (*discord.Message, bool)
 }
 
 // Activity records where people are talking and who is around.
@@ -90,7 +95,7 @@ type Games interface {
 
 // Voice queues a voice attachment for transcription and reports whether it took it.
 type Voice interface {
-	Offer(channelID, messageID, authorID string, attachments []discordgo.MessageAttachment) bool
+	Offer(channelID, messageID, authorID string, attachments []discord.Attachment) bool
 }
 
 // Recorder is the tuning export.
@@ -140,9 +145,16 @@ type Options struct {
 	EnableVoice  bool
 }
 
+// Messages fetches a replied-to message the gateway did not carry. rest.Rest satisfies it.
+type Messages interface {
+	GetMessage(channelID, messageID snowflake.ID, opts ...rest.RequestOpt) (*discord.Message, error)
+}
+
 // Service is the reactor.
 type Service struct {
-	session  *discordgo.Session
+	client   *bot.Client
+	members  names.Session
+	messages Messages
 	channels channels.Resolver
 	corpora  storage.Corpora
 	gate     *safety.Gate
@@ -161,6 +173,7 @@ type Service struct {
 
 	dispatcher *core.Dispatcher
 	botID      string
+	botName    string
 }
 
 // noRecorder is what a nil Recorder means: the export is off and every call is a no-op.
@@ -179,7 +192,13 @@ func (noRecorder) Count(string)             {}
 // Deps is everything the reactor needs. A struct rather than fifteen parameters, because a
 // fifteen-parameter constructor is a positional-argument bug waiting to happen.
 type Deps struct {
-	Session  *discordgo.Session
+	// Client is the gateway: events, the cache for permissions, who the bot is. Nil in tests.
+	Client *bot.Client
+	// Members resolves the people a message mentions: the bounded cached session, which also
+	// learns every author's member from the message itself. Nil looks nobody up.
+	Members names.Session
+	// Messages fetches a replied-to message the gateway left out. Nil skips the fetch.
+	Messages Messages
 	Corpora  storage.Corpora
 	Gate     *safety.Gate
 	Guard    Guard
@@ -194,7 +213,7 @@ type Deps struct {
 	Voice    Voice
 	Recorder Recorder
 	// Channels looks up where a message was said, to learn only what the whole
-	// server could read. Nil reads the session's state cache.
+	// server could read. Nil reads the client's cache.
 	Channels channels.Resolver
 
 	Options Options
@@ -207,11 +226,11 @@ func New(d Deps) *Service {
 		recorder = noRecorder{}
 	}
 	chans := d.Channels
-	if chans == nil {
-		chans = channels.FromSession(d.Session)
+	if chans == nil && d.Client != nil {
+		chans = channels.FromCache(d.Client.Caches)
 	}
 	return &Service{
-		session: d.Session, corpora: d.Corpora, gate: d.Gate, guard: d.Guard,
+		client: d.Client, members: d.Members, messages: d.Messages, corpora: d.Corpora, gate: d.Gate, guard: d.Guard,
 		learner: d.Learner, speaker: d.Speaker, memories: d.Memories, emoji: d.Emoji,
 		activity: d.Activity, aggro: d.Aggro, images: d.Images, games: d.Games,
 		voice: d.Voice, recorder: recorder, opts: d.Options, channels: chans,
@@ -222,33 +241,39 @@ func (s *Service) Name() string { return "chat" }
 
 // Init registers the gateway handlers.
 //
-// Here rather than in Start, because discordgo begins dispatching inside Open and Open
+// Here rather than in Start, because disgo begins dispatching inside OpenGateway and that
 // happens between Init and Start. Registering in Start would drop every message that arrived
 // in that window.
 func (s *Service) Init(deps core.Deps) error {
 	s.dispatcher = deps.Dispatcher
+	if s.client == nil {
+		return nil
+	}
+	s.client.AddEventListeners(bot.NewListenerFunc(s.onMessage))
 
-	s.session.AddHandler(s.onMessage)
-
-	// The deletion handlers, gated on the feature that reads their result. Reposting off
-	// means nothing is cached, so there is nothing to revoke and no reason to take a write
-	// transaction on every deletion the bot sees.
+	// The deletion handler, gated on the feature that reads its result. Reposting off means
+	// nothing is cached, so there is nothing to revoke and no reason to take a write
+	// transaction on every deletion the bot sees. A purge is core.MessageDeleteBulk.
 	if s.opts.EnableImages {
-		s.session.AddHandler(s.onDelete)
-		s.session.AddHandler(s.onBulkDelete)
+		s.client.AddEventListeners(bot.NewListenerFunc(s.onDelete), bot.NewListenerFunc(s.onBulkDelete))
 	}
 	return nil
 }
 
-// Start records the bot's own identity, which is only knowable once the gateway is READY.
+// Start records the bot's own identity, which is only knowable once the gateway is READY:
+// READY fills the self-user cache.
 func (s *Service) Start(context.Context) error {
-	user, err := s.session.User("@me")
-	if err != nil {
-		return err
+	if s.client == nil {
+		return nil
 	}
-	s.botID = user.ID
-	s.learner.SetBotID(user.ID)
-	log.Printf("[INFO] Bot ID: %s", user.ID)
+	self, ok := s.client.Caches.SelfUser()
+	if !ok {
+		return errors.New("chat: no self user after READY")
+	}
+	s.botID = self.ID.String()
+	s.botName = self.Username
+	s.learner.SetBotID(s.botID)
+	log.Printf("[INFO] Bot ID: %s", s.botID)
 	return nil
 }
 
@@ -266,17 +291,44 @@ func (s *Service) BotID() string { return s.botID }
 // panics, wg.Wait returning did not mean handlers had finished with the database, and
 // goroutines-per-message is unbounded on a channel that can burst (finding 4).
 //
-// A dropped message is logged rather than retried. discordgo dispatches every event on its
+// A dropped message is logged rather than retried. The gateway dispatches every event on its
 // own goroutine, so blocking here to wait for queue space would grow goroutines without
 // bound and turn a slow corpus into unbounded memory use. Best-effort is the honest
 // semantics for chat.
-func (s *Service) onMessage(_ *discordgo.Session, m *discordgo.MessageCreate) {
-	if m.Author == nil || m.Author.Bot {
+func (s *Service) onMessage(e *events.GuildMessageCreate) {
+	m := e.Message
+	if m.Author.Bot || m.WebhookID != nil {
 		return
 	}
-	if !s.dispatcher.Submit(func(context.Context) { s.handle(m) }) {
+	r := newReaction(m, e.GuildID)
+	// The member rides on every guild message, so the name cache learns it here for free:
+	// without the GuildMembers intent there is no other member cache.
+	if n, ok := s.members.(names.Noter); ok && r.m.Member != nil {
+		n.Note(e.GuildID, *r.m.Member)
+	}
+	if !s.dispatcher.Submit(func(context.Context) { s.handle(r) }) {
 		log.Printf("[QUEUE] dropped message from %s: work queue full (%d dropped so far)",
 			m.Author.Username, s.dispatcher.Dropped())
+	}
+}
+
+// newReaction lifts a guild message into the reactor. The member Discord sends with a
+// message carries neither its user nor its guild; both are filled in so the names and
+// permission code can read it as a whole member.
+func newReaction(m discord.Message, guildID snowflake.ID) *reaction {
+	if m.Member != nil {
+		member := *m.Member
+		member.User = m.Author
+		member.GuildID = guildID
+		m.Member = &member
+	}
+	g := ""
+	if guildID != 0 {
+		g = guildID.String()
+	}
+	return &reaction{
+		m: m, guildID: g, channelID: m.ChannelID.String(), id: m.ID.String(),
+		authorID: m.Author.ID.String(), flags: map[string]bool{},
 	}
 }
 
@@ -284,37 +336,39 @@ func (s *Service) onMessage(_ *discordgo.Session, m *discordgo.MessageCreate) {
 //
 // Through the dispatcher, like every other gateway event: a moderator clearing a spam raid
 // produces a burst and each one of these opens a write transaction, so doing it on
-// discordgo's own goroutine would put an unbounded number of them in line for bbolt's single
+// the gateway's own goroutine would put an unbounded number of them in line for bbolt's single
 // writer.
 //
 // Unlike onMessage this does NOT skip bots, and the difference is deliberate. That skips them
 // because a bot's message must not be learned; here the question is whether a cached URL's
 // source still exists, and the answer does not depend on who posted it.
-func (s *Service) onDelete(_ *discordgo.Session, m *discordgo.MessageDelete) {
-	if m.ID == "" {
+func (s *Service) onDelete(e *events.GuildMessageDelete) {
+	if e.MessageID == 0 {
 		return
 	}
 	// The guild rides along because the cache is per guild now: a deletion revokes an image
 	// in the server it was posted in and nowhere else.
-	guildID, id := m.GuildID, m.ID
+	guildID, id := e.GuildID.String(), e.MessageID.String()
 	if !s.dispatcher.Submit(func(context.Context) { s.images.Forget(guildID, id) }) {
 		log.Printf("[QUEUE] dropped a message deletion in %s: work queue full (%d dropped so far)",
-			m.ChannelID, s.dispatcher.Dropped())
+			e.ChannelID, s.dispatcher.Dropped())
 	}
 }
 
-// onBulkDelete is the same for Discord's bulk event, which is what a moderator purging a
-// channel produces. Handled as one unit of work rather than one per ID, so a hundred-message
-// purge is one write transaction instead of a hundred.
-func (s *Service) onBulkDelete(_ *discordgo.Session, m *discordgo.MessageDeleteBulk) {
-	if len(m.Messages) == 0 {
+// onBulkDelete is the same for a moderator purge, as one unit of work rather than one per
+// ID, so a hundred-message purge is one write transaction instead of a hundred.
+func (s *Service) onBulkDelete(e *core.MessageDeleteBulk) {
+	if len(e.IDs) == 0 || e.GuildID == nil {
 		return
 	}
-	ids := append([]string(nil), m.Messages...)
-	guildID := m.GuildID
+	ids := make([]string, len(e.IDs))
+	for i, id := range e.IDs {
+		ids[i] = id.String()
+	}
+	guildID := e.GuildID.String()
 	if !s.dispatcher.Submit(func(context.Context) { s.images.Forget(guildID, ids...) }) {
 		log.Printf("[QUEUE] dropped a bulk deletion of %d messages in %s: work queue full (%d dropped so far)",
-			len(ids), m.ChannelID, s.dispatcher.Dropped())
+			len(ids), e.ChannelID, s.dispatcher.Dropped())
 	}
 }
 
@@ -324,7 +378,10 @@ func (s *Service) onBulkDelete(_ *discordgo.Session, m *discordgo.MessageDeleteB
 // mentioned-user list. Recomputing was not free, and in the second case it was expensive in a
 // way that mattered.
 type reaction struct {
-	m     *discordgo.MessageCreate
+	m discord.Message
+	// The message's IDs as the rest of the bot carries them.
+	guildID, channelID, id, authorID string
+
 	start time.Time
 	flags map[string]bool
 
@@ -339,7 +396,7 @@ type reaction struct {
 
 	// referenced is the message this one replies to, when there is one. Filled by
 	// stepClassify and read by stepReply, so the fetch happens once.
-	referenced *discordgo.Message
+	referenced *discord.Message
 }
 
 // step is one stage of handling. It reports whether it CONSUMED the message.
@@ -375,12 +432,13 @@ var steps = []step{
 }
 
 // handle runs the reactor over one message.
-func (s *Service) handle(m *discordgo.MessageCreate) {
-	r := &reaction{m: m, start: time.Now(), flags: map[string]bool{}}
+func (s *Service) handle(r *reaction) {
+	r.start = time.Now()
+	m := r.m
 	// What people said stays out of the log: it is chat from every channel the bot
 	// reads, private ones included, and logs are kept and copied far more freely
 	// than the corpus.
-	log.Printf("[MSG] %s in %s, %d chars", m.ID, m.ChannelID, len(m.Content))
+	log.Printf("[MSG] %s in %s, %d chars", r.id, r.channelID, len(m.Content))
 
 	for _, st := range steps {
 		if st.fn(s, r) {
@@ -396,16 +454,7 @@ func (s *Service) handle(m *discordgo.MessageCreate) {
 // mentions resolves the people in this message at most once.
 func (s *Service) mentions(r *reaction) []names.User {
 	if !r.mentionedSet {
-		// A nil session is passed as a nil INTERFACE rather than as a typed nil pointer, which
-		// is the difference between names.Resolve skipping the member lookup and dereferencing
-		// nothing. Its guard reads `s != nil`, and an interface holding a nil *discordgo.Session
-		// is not nil. Unreachable in production, where there is always a session, and reachable
-		// in every test that hands this package one message from a guild.
-		var session names.Session
-		if s.session != nil {
-			session = s.session
-		}
-		r.mentioned = names.OfMessage(session, s.corpora, r.m, r.m.GuildID)
+		r.mentioned = names.OfMessage(s.members, s.corpora, r.m, r.guildID)
 		r.mentionedSet = true
 	}
 	return r.mentioned
@@ -438,12 +487,12 @@ func (s *Service) stepLearnGate(r *reaction) bool {
 // whether a channel has earned a word game, and who gets aggro, so counting spam would pull
 // it toward the place it should be ignoring.
 func (s *Service) stepActivity(r *reaction) bool {
-	s.activity.Note(r.m.GuildID, r.m.ChannelID, r.m.Author.ID)
+	s.activity.Note(r.guildID, r.channelID, r.authorID)
 
 	// The tuning export's denominator, recorded from the same place and after the same gate,
 	// so "did anyone say anything after the bot spoke" counts only traffic the corpus was
 	// willing to see. Counting spam here would make a raid look like engagement.
-	s.recorder.NoteActivity(r.m.ChannelID)
+	s.recorder.NoteActivity(r.channelID)
 	return false
 }
 
@@ -468,7 +517,7 @@ func (s *Service) stepMemory(r *reaction) bool {
 		about = append(about, u.Username)
 	}
 
-	s.memories.For(r.m.ChannelID).Add(names.Substitute(r.m.Content, mentioned), about)
+	s.memories.For(r.channelID).Add(names.Substitute(r.m.Content, mentioned), about)
 	return false
 }
 
@@ -479,10 +528,10 @@ func (s *Service) stepMemory(r *reaction) bool {
 // oversight. A guess is ordinary chat, so it still reaches the reply and learn steps.
 func (s *Service) stepWordGame(r *reaction) bool {
 	name := r.m.Author.Username
-	if r.m.Member != nil && r.m.Member.Nick != "" {
-		name = r.m.Member.Nick
+	if r.m.Member != nil && r.m.Member.Nick != nil && *r.m.Member.Nick != "" {
+		name = *r.m.Member.Nick
 	}
-	s.games.Guess(r.m.GuildID, r.m.ChannelID, r.m.ID, r.m.Content, r.m.Author.ID, name)
+	s.games.Guess(r.guildID, r.channelID, r.id, r.m.Content, r.authorID, name)
 	return false
 }
 
@@ -503,44 +552,38 @@ func (s *Service) stepCommands(r *reaction) bool {
 	// Counted by command, never by argument. A planted word is user text, and a usage tally
 	// carrying it would put arbitrary content into the tuning archive by a side door.
 	s.recorder.Count("command:" + cmd)
-	return s.games.Command(cmd, arg, r.m.GuildID, r.m.ChannelID, s.requester(r))
+	return s.games.Command(cmd, arg, r.guildID, r.channelID, s.requester(r))
 }
 
 // requester is who sent a command and what Discord says they may do in that channel.
 //
-// Read from the STATE CACHE, which costs no request: discordgo computes the permission set from
-// the guild, the member's roles and the channel's overwrites, all of which the gateway has
-// already delivered because M3 added IntentsGuilds. The obvious alternative, fetching the member
-// and folding the roles by hand, is a REST call per command and a second implementation of
-// Discord's own permission arithmetic.
+// Computed from the CACHE, which costs no request: disgo folds the guild's roles and the
+// channel's overwrites, all of which the gateway has already delivered, over the member that
+// came with the message. A thread takes its parent's overwrites, as Discord does.
 //
 // A miss FAILS CLOSED, leaving Permissions zero. That matches internal/channels' rule that "we
 // could not tell" has to mean "do not", and it costs nothing real: the bootstrap admin ID is
-// checked separately and does not depend on this, so a cold cache degrades to exactly the
-// authorization this command had before M25 rather than to none.
+// checked separately and does not depend on this.
 func (s *Service) requester(r *reaction) games.Requester {
-	who := games.Requester{UserID: r.m.Author.ID}
-	if r.m.Member != nil {
-		// Roles are for games.MayStart's grant list, and MESSAGE_CREATE carries them for a
-		// guild message, so this needs no lookup either. A nil Member is a DM or a fixture,
-		// and an empty role list fails closed the same way zero permissions do.
-		who.Roles = r.m.Member.Roles
-	}
-	if r.m.GuildID == "" {
-		// A DM has no administrators. Nothing to resolve, and nothing this bot runs there.
+	who := games.Requester{UserID: r.authorID}
+	if r.m.Member == nil || r.guildID == "" {
+		// A DM or a fixture: nothing to resolve, and an empty role list fails closed.
 		return who
 	}
-	if s.session == nil || s.session.State == nil {
-		// No state cache is the same answer as a cache miss below: we could not tell, so the
-		// permissions stay zero and the check fails closed. It was unreachable while every
-		// test message was guildless, and M31 gave them guilds.
+	for _, id := range r.m.Member.RoleIDs {
+		who.Roles = append(who.Roles, id.String())
+	}
+	if s.client == nil {
 		return who
 	}
-	perms, err := s.session.State.UserChannelPermissions(r.m.Author.ID, r.m.ChannelID)
-	if err != nil {
+	ch, ok := s.client.Caches.Channel(r.m.ChannelID)
+	if t, isThread := ch.(discord.GuildThread); ok && isThread && t.ParentID() != nil {
+		ch, ok = s.client.Caches.Channel(*t.ParentID())
+	}
+	if !ok {
 		return who
 	}
-	who.Permissions = perms
+	who.Permissions = int64(s.client.Caches.MemberPermissionsInChannel(ch, *r.m.Member))
 	return who
 }
 
@@ -620,7 +663,7 @@ func isNumber(s string) bool {
 // Never consumes: a reaction is not an answer, and the target's message still gets learned
 // and possibly replied to, which is the point of aggro.
 func (s *Service) stepAggro(r *reaction) bool {
-	s.aggro.Handle(r.m.GuildID, r.m.ChannelID, r.m.ID, r.m.Author.ID)
+	s.aggro.Handle(r.guildID, r.channelID, r.id, r.authorID)
 	return false
 }
 
@@ -643,7 +686,7 @@ func (s *Service) stepClassify(r *reaction) bool {
 	// paid for.
 	//
 	// The gateway payload usually carries it, so the REST call is now a FALLBACK and the
-	// request count goes down. It cannot be deleted: discordgo documents three distinct nil
+	// request count goes down. It cannot be deleted: there are three distinct nil
 	// cases, and only one of them (Discord did not attempt the fetch) is worth retrying.
 	//
 	// A FORWARD is not a reply. MessageReference.Type distinguishes them and the old check
@@ -652,13 +695,13 @@ func (s *Service) stepClassify(r *reaction) bool {
 	// nothing here to answer.
 	if ref := s.referenced(m); ref != nil {
 		r.referenced = ref
-		if ref.Author != nil && ref.Author.ID == s.botID {
+		if ref.Author.ID.String() == s.botID {
 			r.flags["REPLY_TO_BOT"] = true
 
 			// A human answering the bot, which is the strongest signal the export can get
 			// that a reply landed. Free here: this branch already exists to decide whether
 			// to reply, so nothing extra is fetched or computed.
-			s.recorder.NoteReply(ref.ID)
+			s.recorder.NoteReply(ref.ID.String())
 		}
 	}
 
@@ -688,23 +731,26 @@ func (s *Service) stepClassify(r *reaction) bool {
 //   - ReferencedMessage is usually already on the payload for an ordinary reply, so asking
 //     Discord again is asking the network for something already in hand, which is finding
 //     17's shape. Preferring it makes this path cost FEWER requests than it used to.
-//   - A nil ReferencedMessage is ambiguous. discordgo documents three cases: not a reply,
+//   - A nil ReferencedMessage is ambiguous. There are three cases: not a reply,
 //     a reply Discord chose not to fetch, and a reply whose target was deleted. Only the
 //     middle one is worth a REST call, and the other two make it fail harmlessly, so the
 //     fallback stays rather than being cleverly conditioned.
-func (s *Service) referenced(m *discordgo.MessageCreate) *discordgo.Message {
+func (s *Service) referenced(m discord.Message) *discord.Message {
 	ref := m.MessageReference
-	if ref == nil || ref.MessageID == "" || ref.ChannelID == "" {
+	if ref == nil || ref.MessageID == nil || ref.ChannelID == nil {
 		return nil
 	}
-	if ref.Type == discordgo.MessageReferenceTypeForward {
+	if ref.Type == discord.MessageReferenceTypeForward {
 		return nil
 	}
 	if m.ReferencedMessage != nil {
 		return m.ReferencedMessage
 	}
+	if s.messages == nil {
+		return nil
+	}
 
-	got, err := s.session.ChannelMessage(ref.ChannelID, ref.MessageID)
+	got, err := s.messages.GetMessage(*ref.ChannelID, *ref.MessageID)
 	if err != nil {
 		return nil
 	}
@@ -763,7 +809,7 @@ func (s *Service) stepReply(r *reaction) bool {
 		context      string
 		contextNames []string
 	)
-	if ref := r.referenced; ref != nil && ref.Content != "" && ref.Author != nil && ref.Author.ID != s.botID {
+	if ref := r.referenced; ref != nil && ref.Content != "" && ref.Author.ID != 0 && ref.Author.ID.String() != s.botID {
 		// The bot's own messages are excluded on purpose. Its output already re-enters the
 		// corpus through selfLearn, and feeding it back as context as well is a loop that
 		// makes the bot progressively more like itself.
@@ -780,12 +826,12 @@ func (s *Service) stepReply(r *reaction) bool {
 	var trace generate.Trace
 
 	reply, outcome, err := s.speaker.Sentence(generate.Request{
-		GuildID:      m.GuildID,
+		GuildID:      r.guildID,
 		Prompt:       prompt,
 		Context:      context,
 		ContextNames: contextNames,
 		Roast:        roast,
-		Memory:       s.memories.For(m.ChannelID),
+		Memory:       s.memories.For(r.channelID),
 		Emoji:        s.emoji,
 		Trace:        &trace,
 	})
@@ -799,7 +845,7 @@ func (s *Service) stepReply(r *reaction) bool {
 		s.recorder.Record(tuning.Generation{
 			ID:         sentID,
 			Trigger:    "reply",
-			Channel:    m.ChannelID,
+			Channel:    r.channelID,
 			Prompt:     prompt,
 			HasContext: context != "",
 			Names:      contextNames,
@@ -841,8 +887,7 @@ func (s *Service) stepReply(r *reaction) bool {
 	// Through the guard, and this is the call site finding 8 was about.
 	// ChannelMessageSendReply set no AllowedMentions, so Discord's default applied and the
 	// author was pinged on every single interaction.
-	sent, ok := s.guard.SendReply(m.ChannelID, reply,
-		&discordgo.MessageReference{MessageID: m.ID, ChannelID: m.ChannelID})
+	sent, ok := s.guard.SendReply(r.channelID, reply, r.id)
 	if !ok {
 		// The guard has already logged whether this was a refusal or a failure, and which.
 		//
@@ -855,9 +900,9 @@ func (s *Service) stepReply(r *reaction) bool {
 		return false
 	}
 	log.Printf("[RESP] replied to %s in %s: %q", m.Author.Username, time.Since(replyStart), reply)
-	record(sent.ID, reply, true)
+	record(sent.ID.String(), reply, true)
 
-	s.selfLearn(r, sent.ID, reply)
+	s.selfLearn(r, sent.ID.String(), reply)
 	return false
 }
 
@@ -870,12 +915,10 @@ func (s *Service) stepReply(r *reaction) bool {
 // no-op: either the user's message or the bot's reply was thrown away on every single
 // interaction, and which one depended on a goroutine race.
 func (s *Service) selfLearn(r *reaction, replyID, replyContent string) {
-	// Resolved from the state cache rather than a REST call. This used to be s.User("@me")
-	// on every reply, which asks Discord who we are when the ID is already known and the
-	// username is already cached.
+	// Read once at Start from the self-user cache rather than asked of Discord per reply.
 	botName := "peregrine"
-	if s.session != nil && s.session.State != nil && s.session.State.User != nil && s.session.State.User.Username != "" {
-		botName = s.session.State.User.Username
+	if s.botName != "" {
+		botName = s.botName
 	}
 	botAsMention := names.User{Name: botName, UserID: s.botID, Username: botName}
 
@@ -891,7 +934,7 @@ func (s *Service) selfLearn(r *reaction, replyID, replyContent string) {
 	// the recorded bot ID and passes an empty author to LearnNgram, so self-learning
 	// contributes nothing to author diversity (SPEC.md section 4, A6).
 	mentioned := s.mentions(r)
-	channelID := r.m.ChannelID
+	channelID := r.channelID
 
 	// THE BOT HEARS ITSELF NOW. Its replies were written to the corpus and never added to
 	// conversation memory, so the one participant that speaks in every exchange was the only
@@ -900,7 +943,7 @@ func (s *Service) selfLearn(r *reaction, replyID, replyContent string) {
 	// should be the freshest entry when the next message arrives.
 	s.memories.For(channelID).Add(replyContent, nil)
 
-	guildID := r.m.GuildID
+	guildID := r.guildID
 	go func() {
 		store, err := s.corpora.For(guildID)
 		if err != nil {
@@ -924,7 +967,7 @@ func (s *Service) stepLearn(r *reaction) bool {
 	// Only what the whole server could read is learned. A private or NSFW channel's
 	// words would otherwise come back out in a reply anyone sees. A state-cache miss
 	// learns nothing, as images does.
-	if ch, ok := s.channels.Channel(m.ChannelID); !ok || ch.Private || ch.NotSafeForWork() {
+	if ch, ok := s.channels.Channel(r.channelID); !ok || ch.Private || ch.NotSafeForWork() {
 		return false
 	}
 	mentioned := s.mentions(r)
@@ -935,9 +978,9 @@ func (s *Service) stepLearn(r *reaction) bool {
 	// shared corpus for them, because a fallback file is where every threading mistake would
 	// quietly drain. Said out loud rather than dropped, because a bot that silently learns
 	// nothing is the failure mode this repository keeps rediscovering.
-	store, err := s.corpora.For(m.GuildID)
+	store, err := s.corpora.For(r.guildID)
 	if err != nil {
-		log.Printf("[LEARN] not learning message %s in %s: %v", m.ID, m.ChannelID, err)
+		log.Printf("[LEARN] not learning message %s in %s: %v", r.id, r.channelID, err)
 		return false
 	}
 
@@ -959,9 +1002,9 @@ func (s *Service) stepLearn(r *reaction) bool {
 	author := names.Primary(m.Author, m.Member)
 
 	if err := store.Update(func(w *storage.Writer) error {
-		return s.learner.Message(w, m.Content, m.ID, author, mentioned)
+		return s.learner.Message(w, m.Content, r.id, author, mentioned)
 	}); err != nil {
-		log.Printf("[WARN] learning message %s failed: %v", m.ID, err)
+		log.Printf("[WARN] learning message %s failed: %v", r.id, err)
 	}
 	return false
 }
@@ -971,13 +1014,7 @@ func (s *Service) stepVoice(r *reaction) bool {
 	if !s.opts.EnableVoice || !r.flags["VOICE"] || s.voice == nil {
 		return false
 	}
-	atts := make([]discordgo.MessageAttachment, 0, len(r.m.Attachments))
-	for _, att := range r.m.Attachments {
-		if att != nil {
-			atts = append(atts, *att)
-		}
-	}
-	s.voice.Offer(r.m.ChannelID, r.m.ID, r.m.Author.ID, atts)
+	s.voice.Offer(r.channelID, r.id, r.authorID, r.m.Attachments)
 	return false
 }
 
@@ -990,13 +1027,15 @@ func (s *Service) stepImages(r *reaction) bool {
 
 	atts := make([]images.Attachment, 0, len(m.Attachments))
 	for _, att := range m.Attachments {
-		if att != nil {
-			atts = append(atts, images.Attachment{URL: att.URL, ContentType: att.ContentType})
+		ct := ""
+		if att.ContentType != nil {
+			ct = *att.ContentType
 		}
+		atts = append(atts, images.Attachment{URL: att.URL, ContentType: ct})
 	}
-	s.images.Capture(m.ChannelID, m.ID, m.Author.ID, m.Content, atts)
+	s.images.Capture(r.channelID, r.id, r.authorID, m.Content, atts)
 
 	addressed := r.flags["MENTIONED"] || r.flags["REPLY_TO_BOT"]
-	s.images.MaybeRepost(m.ChannelID, addressed)
+	s.images.MaybeRepost(r.channelID, addressed)
 	return false
 }

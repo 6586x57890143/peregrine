@@ -6,28 +6,39 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
+	"github.com/disgoorg/snowflake/v2"
+)
+
+// The guilds and users these tests ask about.
+const (
+	g1 snowflake.ID = iota + 1
+	g2
+	u1
+	gone
 )
 
 // countingSession records how many times the REST call was actually made.
 type countingSession struct {
 	mu    sync.Mutex
-	calls map[string]int
+	calls map[memberKey]int
 	err   error
 }
 
 func newCounting() *countingSession {
-	return &countingSession{calls: map[string]int{}}
+	return &countingSession{calls: map[memberKey]int{}}
 }
 
-func (c *countingSession) GuildMember(guildID, userID string, _ ...discordgo.RequestOption) (*discordgo.Member, error) {
+func (c *countingSession) GetMember(guildID, userID snowflake.ID, _ ...rest.RequestOpt) (*discord.Member, error) {
 	c.mu.Lock()
-	c.calls[guildID+"/"+userID]++
+	c.calls[memberKey{guildID, userID}]++
 	c.mu.Unlock()
 	if c.err != nil {
 		return nil, c.err
 	}
-	return &discordgo.Member{Nick: "nick-" + userID}, nil
+	nick := "nick-" + userID.String()
+	return &discord.Member{Nick: &nick, User: discord.User{ID: userID}}, nil
 }
 
 func (c *countingSession) total() int {
@@ -42,7 +53,7 @@ func (c *countingSession) total() int {
 
 // TestCachedSessionAsksOncePerMember is the reason this type exists.
 //
-// Resolve calls GuildMember once per mention, and discordgo issues that as an unconditional
+// Resolve calls GetMember once per mention, and disgo issues that as an unconditional
 // REST GET with no state-cache check. On the live reply path that is one request on a message
 // the bot was going to answer anyway; on a history walk it is one per mention per message ever
 // sent, which Discord answers with rate limits whose retries make the pass slower still.
@@ -51,8 +62,8 @@ func TestCachedSessionAsksOncePerMember(t *testing.T) {
 	c := NewCachedSession(inner, time.Hour, 128)
 
 	for range 50 {
-		if _, err := c.GuildMember("g1", "u1"); err != nil {
-			t.Fatalf("GuildMember: %v", err)
+		if _, err := c.GetMember(g1, u1); err != nil {
+			t.Fatalf("GetMember: %v", err)
 		}
 	}
 	if got := inner.total(); got != 1 {
@@ -75,10 +86,10 @@ func TestCachedSessionExpiresAnEntry(t *testing.T) {
 	now := time.Now()
 	c.(*cachedSession).now = func() time.Time { return now }
 
-	if _, err := c.GuildMember("g1", "u1"); err != nil {
+	if _, err := c.GetMember(g1, u1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.GuildMember("g1", "u1"); err != nil {
+	if _, err := c.GetMember(g1, u1); err != nil {
 		t.Fatal(err)
 	}
 	if got := inner.total(); got != 1 {
@@ -86,7 +97,7 @@ func TestCachedSessionExpiresAnEntry(t *testing.T) {
 	}
 
 	now = now.Add(2 * time.Hour)
-	if _, err := c.GuildMember("g1", "u1"); err != nil {
+	if _, err := c.GetMember(g1, u1); err != nil {
 		t.Fatal(err)
 	}
 	if got := inner.total(); got != 2 {
@@ -106,7 +117,7 @@ func TestCachedSessionIsBounded(t *testing.T) {
 	c := NewCachedSession(inner, time.Hour, max)
 
 	for i := range 100 {
-		if _, err := c.GuildMember("g1", string(rune('a'+i%26))+string(rune('0'+i/26))); err != nil {
+		if _, err := c.GetMember(g1, snowflake.ID(1000+i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,7 +144,7 @@ func TestCachedSessionRemembersAMissingMember(t *testing.T) {
 	c := NewCachedSession(inner, time.Hour, 128)
 
 	for range 20 {
-		member, err := c.GuildMember("g1", "gone")
+		member, err := c.GetMember(g1, gone)
 		if err != nil {
 			t.Fatalf("a missing member surfaced an error, which would abandon the message: %v", err)
 		}
@@ -152,10 +163,10 @@ func TestCachedSessionKeysOnGuildAndUser(t *testing.T) {
 	inner := newCounting()
 	c := NewCachedSession(inner, time.Hour, 128)
 
-	if _, err := c.GuildMember("g1", "u1"); err != nil {
+	if _, err := c.GetMember(g1, u1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.GuildMember("g2", "u1"); err != nil {
+	if _, err := c.GetMember(g2, u1); err != nil {
 		t.Fatal(err)
 	}
 	if got := inner.total(); got != 2 {
@@ -179,5 +190,27 @@ func TestNoCachingIsExpressible(t *testing.T) {
 	}
 	if got := CacheHits(inner); got != 0 {
 		t.Errorf("CacheHits on an uncached session = %d, want 0", got)
+	}
+}
+
+// TestANotedMemberCostsNoRequest is what stands in for discordgo's state cache: a member the
+// gateway already delivered with a message is answered from the cache, so a leaderboard naming
+// people who have just been talking makes no REST call at all.
+func TestANotedMemberCostsNoRequest(t *testing.T) {
+	inner := newCounting()
+	c := NewCachedSession(inner, time.Hour, 128)
+	nick := "birdlover"
+	c.(Noter).Note(g1, discord.Member{Nick: &nick, User: discord.User{ID: u1, Username: "alice"}})
+	c.(Noter).Note(g1, discord.Member{Nick: &nick}) // no user: nothing to key it on
+
+	m, err := c.GetMember(g1, u1)
+	if err != nil || m == nil || m.Nick == nil || *m.Nick != nick {
+		t.Fatalf("noted member = %+v, %v", m, err)
+	}
+	if got := inner.total(); got != 0 {
+		t.Errorf("made %d requests for a member the gateway already delivered", got)
+	}
+	if got := Display(nil, c, g1.String(), u1.String()); got != nick {
+		t.Errorf("Display = %q, want the noted nickname", got)
 	}
 }

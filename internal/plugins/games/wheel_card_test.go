@@ -6,10 +6,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/bwmarrin/discordgo"
-
 	"github.com/6586x57890143/peregrine/internal/wheel"
 	"github.com/6586x57890143/peregrine/internal/wheelart"
+	"github.com/disgoorg/disgo/discord"
 )
 
 // M35f: the card's look, the recap between rounds, and reposts driven by conversation.
@@ -82,7 +81,7 @@ func TestTheScoreboardIsOneInlineFieldPerPlayer(t *testing.T) {
 		t.Fatalf("fields %+v", e.Fields)
 	}
 	a, b, c := e.Fields[1], e.Fields[2], e.Fields[3]
-	if !a.Inline || a.Name != "▶ alice" || !strings.Contains(a.Value, "**1,800**") || !strings.Contains(a.Value, "600") {
+	if a.Inline == nil || !*a.Inline || a.Name != "▶ alice" || !strings.Contains(a.Value, "**1,800**") || !strings.Contains(a.Value, "600") {
 		t.Errorf("current player %+v", a)
 	}
 	if b.Name != "🚪 bob" || !strings.Contains(b.Value, "left") {
@@ -172,7 +171,7 @@ func TestTheRecapShowsTheSolvedPhraseAndTheSolver(t *testing.T) {
 	if card.Fields[0].Name != "🏆 STANDINGS" {
 		t.Fatalf("recap fields %+v", card.Fields)
 	}
-	next := r.guard.lastComponents()[0].(discordgo.ActionsRow).Components[0].(discordgo.Button)
+	next := r.guard.lastComponents()[0].(discord.ActionRowComponent).Components[0].(discord.ButtonComponent)
 	if next.Label != "next round" {
 		t.Fatalf("recap button %+v", next)
 	}

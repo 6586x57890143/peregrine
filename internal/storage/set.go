@@ -56,9 +56,8 @@ type Set struct {
 // corpus for them: a shared "no guild" file is exactly the thing this package was split up to
 // remove, and it would be the file that every mistake drains into.
 //
-// It is also a trap worth naming. internal/plugins/ingest and internal/plugins/repair build a
-// discordgo.MessageCreate around a message fetched over REST, and a REST message carries an
-// EMPTY GuildID: they pass the guild separately because of it. Anything that reaches for
+// It is also a trap worth naming. internal/plugins/ingest and internal/plugins/repair learn
+// messages fetched over REST, and a REST message carries no GuildID: they pass the guild separately because of it. Anything that reaches for
 // m.GuildID instead of the threaded value would key every backfilled message in the bot under
 // the empty guild, and this error is what turns that into a loud failure instead of a corpus
 // nobody can explain.

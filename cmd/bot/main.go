@@ -210,13 +210,14 @@ func run(log *slog.Logger, level *slog.LevelVar) error {
 			"Reading and learning continue.")
 	}
 
-	session, err := core.NewSession(cfg.Token)
+	client, err := core.NewClient(cfg.Token)
 	if err != nil {
 		return err
 	}
-	// Before Open, so a fresh app identifies with Message Content already granted. A failure
-	// is not fatal: the app may already be set up by hand, and WatchReady diagnoses a 4014.
-	if changed, err := core.SyncApplication(session); err != nil {
+	// Before the gateway opens, so a fresh app identifies with Message Content already
+	// granted. A failure is not fatal: the app may already be set up by hand, and OpenGateway
+	// diagnoses a 4014.
+	if changed, err := core.SyncApplication(client.Rest); err != nil {
 		log.Warn("could not sync the Discord application's intents and install settings", "err", err)
 	} else if len(changed) > 0 {
 		log.Info("updated the Discord application", "fields", changed)
@@ -224,14 +225,14 @@ func run(log *slog.Logger, level *slog.LevelVar) error {
 
 	dispatcher := core.NewDispatcher(cfg.MessageWorkers, cfg.MessageQueue, log)
 	registry := core.NewRegistry(core.Deps{
-		Session:    session,
+		Client:     client,
 		Config:     cfg,
 		Logger:     log,
 		Corpora:    corpora,
 		Dispatcher: dispatcher,
 		Gate:       gate,
 	}, log)
-	if err := registerServices(registry, cfg, session, corpora, gate, dispatcher, log); err != nil {
+	if err := registerServices(registry, cfg, client, corpora, gate, dispatcher, log); err != nil {
 		return err
 	}
 
@@ -239,21 +240,9 @@ func run(log *slog.Logger, level *slog.LevelVar) error {
 		return err
 	}
 
-	// Armed before Open, which is where discordgo starts dispatching. Open only
-	// means the identify was sent, never that Discord accepted it: a rejected
-	// identify leaves discordgo reconnecting in a loop while startup carries on
-	// and logs success. See core.WatchReady.
-	awaitReady := core.WatchReady(session)
-
-	if err := session.Open(); err != nil {
-		return fmt.Errorf("open discord session: %w", err)
-	}
-	if err := awaitReady(); err != nil {
-		// Close the half-open session before returning, or the process exits with
-		// discordgo's reconnect loop still running.
-		if closeErr := session.Close(); closeErr != nil {
-			log.Error("closing session after failed readiness check", "err", closeErr)
-		}
+	// Returns at READY, bounded, with a rejected identify named (core.OpenGateway). disgo
+	// closes a failed connection itself before returning.
+	if err := core.OpenGateway(ctx, client); err != nil {
 		return err
 	}
 
@@ -270,7 +259,7 @@ func run(log *slog.Logger, level *slog.LevelVar) error {
 
 	// The order matters and each step is here because the old code got it wrong.
 	//
-	//  1. Close the session FIRST, to stop the inflow. Draining while Discord is
+	//  1. Close the gateway FIRST, to stop the inflow. Draining while Discord is
 	//     still delivering messages is a race against a live gateway.
 	//  2. Drain the dispatcher, so work already accepted finishes rather than
 	//     being dropped on the floor.
@@ -285,9 +274,10 @@ func run(log *slog.Logger, level *slog.LevelVar) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
 	defer cancel()
 
-	if err := session.Close(); err != nil {
-		log.Error("closing discord session", "err", err)
-	}
+	// The gateway only, never client.Close: that also closes REST, whose rate limiter locks
+	// every bucket for good, and the drain below still sends. Queued replies would block on
+	// a locked bucket until Docker's SIGKILL. REST needs no closing; the process is exiting.
+	client.Gateway.Close(shutdownCtx)
 	dispatcher.Shutdown(shutdownCtx)
 	registry.ShutdownAll(shutdownCtx)
 

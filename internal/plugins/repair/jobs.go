@@ -1,7 +1,7 @@
 package repair
 
 import (
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/learn"
 	"github.com/6586x57890143/peregrine/internal/names"
@@ -49,7 +49,7 @@ type Job struct {
 	// It must also be SAFE TO RUN against a message that was already correct, because the
 	// boundary is approximate whenever it comes from the operator override rather than from a
 	// generation stamp.
-	Apply func(w *storage.Writer, m *discordgo.Message, author names.User, mentioned []names.User) error
+	Apply func(w *storage.Writer, m discord.Message, author names.User, mentioned []names.User) error
 }
 
 // jobs is every repair this binary knows how to perform.
@@ -64,7 +64,7 @@ func jobs(l *learn.Learner) []Job {
 			Name:    "associations",
 			FixedIn: 2,
 			Why:     "the backfill wrote no co-occurrence associations at all before M14 (findings 33 and 46)",
-			Apply: func(w *storage.Writer, m *discordgo.Message, author names.User, mentioned []names.User) error {
+			Apply: func(w *storage.Writer, m discord.Message, author names.User, mentioned []names.User) error {
 				return l.Associations(w, m.Content, author, mentioned)
 			},
 		},

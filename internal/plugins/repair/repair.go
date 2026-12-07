@@ -49,7 +49,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
+	"github.com/disgoorg/disgo/rest"
 
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/ingest"
@@ -97,7 +98,7 @@ type Options struct {
 
 // Service runs the enabled jobs.
 type Service struct {
-	session *discordgo.Session
+	session rest.Rest
 
 	// corpora is the SET rather than the interface, because this service legitimately fans
 	// out over every guild: a repair's state and its boundary live in each guild's own
@@ -114,7 +115,7 @@ type Service struct {
 // New builds the service, taking the shared Learner for the same reason the ingest plugin
 // does: the corpus writer is one per process, and a second one would carry its own bot ID that
 // nothing ever sets.
-func New(session *discordgo.Session, corpora *storage.Set, learner *learn.Learner, opts Options) *Service {
+func New(session rest.Rest, corpora *storage.Set, learner *learn.Learner, opts Options) *Service {
 	return &Service{session: session, corpora: corpora, learner: learner, opts: opts}
 }
 
@@ -337,8 +338,8 @@ type learner struct {
 	job     Job
 }
 
-func (l learner) Learn(m *discordgo.Message, guildID string) error {
-	mentioned := names.OfMessage(l.session, l.corpora, &discordgo.MessageCreate{Message: m}, guildID)
+func (l learner) Learn(m discord.Message, guildID string) error {
+	mentioned := names.OfMessage(l.session, l.corpora, m, guildID)
 	author := names.Primary(m.Author, m.Member)
 
 	return l.store.Update(func(w *storage.Writer) error {

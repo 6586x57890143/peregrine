@@ -1,7 +1,7 @@
 // Package markov is the generation engine: the probability model, the heuristics
 // layered on top of it, and the sampler.
 //
-// It imports neither bbolt nor discordgo, and it must not start doing so. The whole
+// It imports neither bbolt nor disgo, and it must not start doing so. The whole
 // point of the seam is that a thousand lines of scoring heuristics become testable
 // against Go maps with no database, no session and no config, which was impossible
 // while they lived inside a bbolt read transaction in package main.

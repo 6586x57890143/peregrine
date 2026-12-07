@@ -2,7 +2,7 @@
 
 A Markov-chain Discord bot in Go. It learns from the channels it can see and replies in
 the server's own voice, badly and on purpose. Built on
-[discordgo](https://github.com/bwmarrin/discordgo) and [bbolt](https://github.com/etcd-io/bbolt).
+[disgo](https://github.com/disgoorg/disgo) and [bbolt](https://github.com/etcd-io/bbolt).
 
 - Learns one corpus per server, and won't say a phrase until at least two different
   people have said it.

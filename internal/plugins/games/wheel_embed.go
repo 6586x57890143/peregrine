@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/wheel"
 	"github.com/6586x57890143/peregrine/internal/wheelart"
@@ -60,10 +60,10 @@ const (
 // images, ending in a slash, or empty for no image. A finished match gets an EMPTY component
 // slice rather than nil, because both the edit and the interaction update omit or null a nil
 // one, and a finished card must lose its buttons.
-func wheelCard(v wheel.View, assets string) (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
-	e := &discordgo.MessageEmbed{
-		Author: &discordgo.MessageEmbedAuthor{Name: brand},
-		Footer: &discordgo.MessageEmbedFooter{Text: rulesFooter()},
+func wheelCard(v wheel.View, assets string) (discord.Embed, []discord.LayoutComponent) {
+	e := discord.Embed{
+		Author: &discord.EmbedAuthor{Name: brand},
+		Footer: &discord.EmbedFooter{Text: rulesFooter()},
 	}
 	var b strings.Builder
 
@@ -72,7 +72,7 @@ func wheelCard(v wheel.View, assets string) (*discordgo.MessageEmbed, []discordg
 		e.Title, e.Color = "✦ SIGN-UPS OPEN ✦", colourLobby
 		fmt.Fprintf(&b, "Press **✋ join** to play%s**%s** + ⭐ bonus\n", bar, plural(v.Rounds, "round"))
 		fmt.Fprintf(&b, "⏳ starts %s, or when the 👑 host presses **▶️ start**", relative(v))
-		e.Fields = []*discordgo.MessageEmbedField{lobbyField(v)}
+		e.Fields = []discord.EmbedField{lobbyField(v)}
 
 	case wheel.Round, wheel.BonusPick, wheel.BonusSolve:
 		e.Title, e.Color = fmt.Sprintf("ROUND %d ⁄ %d%s📜 %s", v.Round, v.Rounds, bar, upper(v.Category)), colourPlay
@@ -83,7 +83,7 @@ func wheelCard(v wheel.View, assets string) (*discordgo.MessageEmbed, []discordg
 		b.WriteString("\n" + divider + "\n")
 		b.WriteString(turnBlock(v))
 		writeEvent(&b, v.Last)
-		e.Fields = append([]*discordgo.MessageEmbedField{lettersField(v.Called)}, playerFields(v)...)
+		e.Fields = append([]discord.EmbedField{lettersField(v.Called)}, playerFields(v)...)
 
 	case wheel.Intermission:
 		r := v.Recap
@@ -96,7 +96,7 @@ func wheelCard(v wheel.View, assets string) (*discordgo.MessageEmbed, []discordg
 			next = "the ⭐ bonus round"
 		}
 		fmt.Fprintf(&b, "-# ⏭️ %s starts %s, or press **next**", next, relative(v))
-		e.Fields = []*discordgo.MessageEmbedField{standingsField(v)}
+		e.Fields = []discord.EmbedField{standingsField(v)}
 
 	default:
 		e.Title, e.Color = endTitle(v), colourOver
@@ -108,13 +108,13 @@ func wheelCard(v wheel.View, assets string) (*discordgo.MessageEmbed, []discordg
 			b.WriteString(line + "\n")
 		}
 		writeEvent(&b, v.Last)
-		e.Fields = []*discordgo.MessageEmbedField{standingsField(v)}
+		e.Fields = []discord.EmbedField{standingsField(v)}
 		e.Footer.Text = "thanks for playing" + bar + "/game wheel to play again"
 	}
 
 	e.Description = strings.TrimRight(b.String(), "\n")
 	if assets != "" {
-		e.Image = &discordgo.MessageEmbedImage{URL: assets + stripFor(v)}
+		e.Image = &discord.EmbedResource{URL: assets + stripFor(v)}
 	}
 	return e, wheelButtons(v)
 }
@@ -208,7 +208,7 @@ func writeEvent(b *strings.Builder, evs []wheel.Event) {
 
 // lettersField is the alphabet with the called letters dotted out, so what is left to call
 // reads at a glance. In a code span, so the two rows line up.
-func lettersField(called []rune) *discordgo.MessageEmbedField {
+func lettersField(called []rune) discord.EmbedField {
 	gone := map[rune]bool{}
 	for _, r := range called {
 		gone[r] = true
@@ -224,15 +224,15 @@ func lettersField(called []rune) *discordgo.MessageEmbedField {
 		}
 		return "`" + strings.Join(out, " ") + "`"
 	}
-	return &discordgo.MessageEmbedField{Name: "🔤 LETTERS LEFT", Value: row(alphabet1) + "\n" + row(alphabet2)}
+	return discord.EmbedField{Name: "🔤 LETTERS LEFT", Value: row(alphabet1) + "\n" + row(alphabet2)}
 }
 
 // playerFields is one inline field per seat, which Discord lays out three to a row on a
 // desktop: a scoreboard grid rather than a list.
-func playerFields(v wheel.View) []*discordgo.MessageEmbedField {
-	out := make([]*discordgo.MessageEmbedField, 0, len(v.Players))
+func playerFields(v wheel.View) []discord.EmbedField {
+	out := make([]discord.EmbedField, 0, len(v.Players))
 	for _, p := range v.Players {
-		f := &discordgo.MessageEmbedField{Inline: true}
+		f := discord.EmbedField{Inline: new(true)}
 		switch {
 		case p.Left:
 			f.Name = "🚪 " + displayName(p)
@@ -249,7 +249,7 @@ func playerFields(v wheel.View) []*discordgo.MessageEmbedField {
 	return out
 }
 
-func lobbyField(v wheel.View) *discordgo.MessageEmbedField {
+func lobbyField(v wheel.View) discord.EmbedField {
 	var b strings.Builder
 	for _, p := range v.Players {
 		b.WriteString("• **" + displayName(p) + "**")
@@ -258,7 +258,7 @@ func lobbyField(v wheel.View) *discordgo.MessageEmbedField {
 		}
 		b.WriteByte('\n')
 	}
-	return &discordgo.MessageEmbedField{
+	return discord.EmbedField{
 		Name:  fmt.Sprintf("👥 PLAYERS %d ⁄ %d", len(v.Players), v.MaxPlayers),
 		Value: strings.TrimRight(b.String(), "\n"),
 	}
@@ -266,7 +266,7 @@ func lobbyField(v wheel.View) *discordgo.MessageEmbedField {
 
 // standingsField ranks the players by what they banked, which is what gets paid, with a bar
 // against the leader.
-func standingsField(v wheel.View) *discordgo.MessageEmbedField {
+func standingsField(v wheel.View) discord.EmbedField {
 	ps := ranked(v.Players)
 	top := 0
 	if len(ps) > 0 {
@@ -280,7 +280,7 @@ func standingsField(v wheel.View) *discordgo.MessageEmbedField {
 		}
 		fmt.Fprintf(&b, "%s **%s**%s%s %s\n", rank, displayName(p), sep, meter(p.Bank, top), commas(p.Bank))
 	}
-	return &discordgo.MessageEmbedField{Name: "🏆 STANDINGS", Value: strings.TrimRight(b.String(), "\n")}
+	return discord.EmbedField{Name: "🏆 STANDINGS", Value: strings.TrimRight(b.String(), "\n")}
 }
 
 // ranked orders seats by bank, ties in seat order, which is the engine's own tie-break for
@@ -438,62 +438,62 @@ func endReason(r wheel.Reason) string {
 // aimed at a turn that has since moved on is refused rather than applied to the next one.
 // Labels and their emoji are this repository's constants, which is why the guard does not
 // gate them.
-func wheelButtons(v wheel.View) []discordgo.MessageComponent {
-	btn := func(emoji, label, action string, style discordgo.ButtonStyle, disabled bool) discordgo.MessageComponent {
-		return discordgo.Button{
+func wheelButtons(v wheel.View) []discord.LayoutComponent {
+	btn := func(emoji, label, action string, style discord.ButtonStyle, disabled bool) discord.InteractiveComponent {
+		return discord.ButtonComponent{
 			Label: label, Style: style, CustomID: wheelID(action, v.Turn), Disabled: disabled,
-			Emoji: &discordgo.ComponentEmoji{Name: emoji},
+			Emoji: &discord.ComponentEmoji{Name: emoji},
 		}
 	}
-	var row []discordgo.MessageComponent
+	var row []discord.InteractiveComponent
 	switch v.Phase {
 	case wheel.Lobby:
-		row = []discordgo.MessageComponent{
-			btn("✋", "join", actJoin, discordgo.PrimaryButton, false),
-			btn("▶️", "start", actStart, discordgo.SuccessButton, false),
-			btn("🚪", "leave", actLeave, discordgo.SecondaryButton, false),
+		row = []discord.InteractiveComponent{
+			btn("✋", "join", actJoin, discord.ButtonStylePrimary, false),
+			btn("▶️", "start", actStart, discord.ButtonStyleSuccess, false),
+			btn("🚪", "leave", actLeave, discord.ButtonStyleSecondary, false),
 		}
 	case wheel.Round:
-		row = []discordgo.MessageComponent{
-			btn("🎡", "spin", actSpin, discordgo.PrimaryButton, !v.CanSpin),
-			btn("🔤", "consonant", actConsonant, discordgo.PrimaryButton, v.Pending == nil),
-			btn("🅰️", "vowel", actVowel, discordgo.SecondaryButton, v.Pending != nil || !v.CanVowel),
-			btn("💡", "solve", actSolve, discordgo.SuccessButton, v.Pending != nil),
-			btn("🚪", "leave", actLeave, discordgo.DangerButton, false),
+		row = []discord.InteractiveComponent{
+			btn("🎡", "spin", actSpin, discord.ButtonStylePrimary, !v.CanSpin),
+			btn("🔤", "consonant", actConsonant, discord.ButtonStylePrimary, v.Pending == nil),
+			btn("🅰️", "vowel", actVowel, discord.ButtonStyleSecondary, v.Pending != nil || !v.CanVowel),
+			btn("💡", "solve", actSolve, discord.ButtonStyleSuccess, v.Pending != nil),
+			btn("🚪", "leave", actLeave, discord.ButtonStyleDanger, false),
 		}
 	case wheel.Intermission:
 		label := "next round"
 		if v.Recap != nil && v.Recap.Round >= v.Rounds {
 			label = "to the bonus"
 		}
-		row = []discordgo.MessageComponent{
-			btn("⏭️", label, actNext, discordgo.SuccessButton, false),
-			btn("🚪", "leave", actLeave, discordgo.SecondaryButton, false),
+		row = []discord.InteractiveComponent{
+			btn("⏭️", label, actNext, discord.ButtonStyleSuccess, false),
+			btn("🚪", "leave", actLeave, discord.ButtonStyleSecondary, false),
 		}
 	case wheel.BonusPick:
-		row = []discordgo.MessageComponent{
-			btn("⭐", "pick letters", actPick, discordgo.PrimaryButton, false),
-			btn("🚪", "leave", actLeave, discordgo.DangerButton, false),
+		row = []discord.InteractiveComponent{
+			btn("⭐", "pick letters", actPick, discord.ButtonStylePrimary, false),
+			btn("🚪", "leave", actLeave, discord.ButtonStyleDanger, false),
 		}
 	case wheel.BonusSolve:
-		row = []discordgo.MessageComponent{
-			btn("💡", "solve", actSolve, discordgo.SuccessButton, false),
-			btn("🚪", "leave", actLeave, discordgo.DangerButton, false),
+		row = []discord.InteractiveComponent{
+			btn("💡", "solve", actSolve, discord.ButtonStyleSuccess, false),
+			btn("🚪", "leave", actLeave, discord.ButtonStyleDanger, false),
 		}
 	default:
-		return []discordgo.MessageComponent{}
+		return []discord.LayoutComponent{}
 	}
-	return []discordgo.MessageComponent{discordgo.ActionsRow{Components: row}}
+	return []discord.LayoutComponent{discord.ActionRowComponent{Components: row}}
 }
 
 // endedCard replaces the buttons of a card for a match this process no longer holds: one that
 // finished, or one that was live when the bot restarted. The dead buttons heal on first touch,
 // so a restart needs no shutdown edit.
-func endedCard() (*discordgo.MessageEmbed, []discordgo.MessageComponent) {
-	return &discordgo.MessageEmbed{
-		Author:      &discordgo.MessageEmbedAuthor{Name: brand},
+func endedCard() (discord.Embed, []discord.LayoutComponent) {
+	return discord.Embed{
+		Author:      &discord.EmbedAuthor{Name: brand},
 		Title:       "GAME OVER",
 		Description: "this game has ended" + bar + "**/game wheel** starts a new one",
 		Color:       colourOver,
-	}, []discordgo.MessageComponent{}
+	}, []discord.LayoutComponent{}
 }

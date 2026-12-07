@@ -28,7 +28,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bwmarrin/discordgo"
+	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/channels"
 	"github.com/6586x57890143/peregrine/internal/core"
@@ -48,7 +48,7 @@ var (
 // or the ignore list. The emit gate matters more here than it looks: a Tenor slug carries
 // hyphen-separated words, so a URL can contain a slur that never entered the corpus as text.
 type Guard interface {
-	Send(channelID, content string) (*discordgo.Message, bool)
+	Send(channelID, content string) (*discord.Message, bool)
 }
 
 // Options are the dials, all from the environment.
