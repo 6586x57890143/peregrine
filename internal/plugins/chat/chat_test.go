@@ -178,7 +178,7 @@ func fixture(t *testing.T) (*Service, *storage.Store, *fakeGuard, *fakeGames, *f
 		Aggro:    &fakeAggro{},
 		Images:   imgs,
 		Games:    games,
-		Channels: rooms{c1: {ID: c1, GuildID: testGuild, Text: true}, staff: {ID: staff, GuildID: testGuild, Text: true, Private: true}},
+		Channels: rooms{c1: {ID: c1, GuildID: testGuild, Text: true, Learned: true}, staff: {ID: staff, GuildID: testGuild, Text: true}},
 		Options:  chatOptions(),
 	})
 	s.botID = flake(1)
@@ -962,9 +962,9 @@ type rooms map[string]channels.Info
 
 func (r rooms) Channel(id string) (channels.Info, bool) { i, ok := r[id]; return i, ok }
 
-// TestAPrivateChannelIsNotLearned. What only some members could read would come back out
-// of the bot in a channel everyone reads; so would an unknown channel's, so it fails closed.
-func TestAPrivateChannelIsNotLearned(t *testing.T) {
+// TestOnlyListedChannelsAreLearned. A channel off PEREGRINE_LEARN_CHANNELS is not learned,
+// and neither is one the cache does not know.
+func TestOnlyListedChannelsAreLearned(t *testing.T) {
 	s, store, _, _, _, _ := fixture(t)
 	for _, ch := range []string{staff, "224"} {
 		r := message("the staff are planning the purge tonight")
@@ -978,7 +978,7 @@ func TestAPrivateChannelIsNotLearned(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Fatalf("learned %d messages from channels the server can't read", n)
+		t.Fatalf("learned %d messages from channels off the learn list", n)
 	}
 }
 

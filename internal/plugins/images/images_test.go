@@ -53,7 +53,7 @@ func (f fakeChannels) Channel(id string) (channels.Info, bool) {
 }
 
 func textChannel(id, name string) channels.Info {
-	return channels.Info{ID: id, Name: name, Text: true, GuildID: "111"}
+	return channels.Info{ID: id, Name: name, Text: true, GuildID: "111", Learned: true}
 }
 
 func fixture(t *testing.T, chans fakeChannels, opts Options) (*Service, *storage.Store, *fakeGuard) {
@@ -113,8 +113,10 @@ func TestCaptureFailsClosedOnAStateCacheMiss(t *testing.T) {
 // nobody set is still not somewhere to take media from.
 func TestCaptureRefusesNSFWSources(t *testing.T) {
 	cases := map[string]channels.Info{
-		"flag": {ID: "c1", Name: "memes", NSFW: true, Text: true},
-		"name": {ID: "c1", Name: "nsfw-memes", Text: true},
+		"flag": {ID: "c1", Name: "memes", NSFW: true, Text: true, Learned: true},
+		"name": {ID: "c1", Name: "nsfw-memes", Text: true, Learned: true},
+		// Off PEREGRINE_LEARN_CHANNELS: kept only from where peregrine learns.
+		"unlisted": {ID: "c1", Name: "staff", Text: true},
 	}
 	for label, info := range cases {
 		t.Run(label, func(t *testing.T) {

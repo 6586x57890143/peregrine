@@ -230,7 +230,7 @@ func New(d Deps) *Service {
 	}
 	chans := d.Channels
 	if chans == nil && d.Client != nil {
-		chans = channels.FromCache(d.Client.Caches)
+		chans = channels.FromCache(d.Client.Caches, nil)
 	}
 	return &Service{
 		client: d.Client, members: d.Members, messages: d.Messages, corpora: d.Corpora, gate: d.Gate, guard: d.Guard,
@@ -956,6 +956,9 @@ func (s *Service) selfLearn(r *reaction, replyID, replyContent string) {
 	s.memories.For(channelID).Add(replyContent, nil)
 
 	guildID := r.guildID
+	if !s.learns(channelID) {
+		return
+	}
 	go func() {
 		store, err := s.corpora.For(guildID)
 		if err != nil {
@@ -976,10 +979,7 @@ func (s *Service) stepLearn(r *reaction) bool {
 		return false
 	}
 	m := r.m
-	// Only what the whole server could read is learned. A private or NSFW channel's
-	// words would otherwise come back out in a reply anyone sees. A state-cache miss
-	// learns nothing, as images does.
-	if ch, ok := s.channels.Channel(r.channelID); !ok || ch.Private || ch.NotSafeForWork() {
+	if !s.learns(r.channelID) {
 		return false
 	}
 	mentioned := s.mentions(r)
@@ -1019,6 +1019,13 @@ func (s *Service) stepLearn(r *reaction) bool {
 		log.Printf("[WARN] learning message %s failed: %v", r.id, err)
 	}
 	return false
+}
+
+// learns is whether messages in channelID are learned: only PEREGRINE_LEARN_CHANNELS and
+// their threads. A state-cache miss learns nothing, as images does.
+func (s *Service) learns(channelID string) bool {
+	ch, ok := s.channels.Channel(channelID)
+	return ok && ch.Learned
 }
 
 // stepVoice offers voice attachments to the transcription feature.

@@ -45,6 +45,7 @@ package repair
 import (
 	"context"
 	"fmt"
+	"github.com/6586x57890143/peregrine/internal/channels"
 	"log/slog"
 	"sync"
 	"time"
@@ -75,6 +76,9 @@ type Options struct {
 	// re-reads all of history is a decision an operator makes rather than one a deploy makes
 	// for them.
 	Enabled []string
+
+	// Learn is the channels a pass re-reads: the same list the live learner keeps to.
+	Learn channels.Learned
 
 	// Override is the boundary for jobs whose generation predates generation stamping.
 	//
@@ -267,6 +271,7 @@ func (s *Service) run(ctx context.Context, store *storage.Store, guildID string,
 			GuildConcurrency:   s.opts.GuildConcurrency,
 			ChannelConcurrency: s.opts.ChannelConcurrency,
 			BatchDelay:         s.opts.BatchDelay,
+			Learn:              s.opts.Learn,
 		})
 
 	stats, err := in.Run(ctx)

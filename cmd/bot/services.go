@@ -62,7 +62,12 @@ func registerServices(
 	// Where people are talking and who is around, counted from the messages the gateway
 	// already delivers. One tracker for four consumers, each bringing its own window.
 	tracker := activity.New(activity.Options{})
-	resolver := channels.FromCache(client.Caches)
+	// The channels learned from, and nothing else (PEREGRINE_LEARN_CHANNELS).
+	learned := channels.NewLearned(cfg.LearnChannels)
+	if len(learned) == 0 {
+		log.Warn("PEREGRINE_LEARN_CHANNELS is empty: nothing will be learned")
+	}
+	resolver := channels.FromCache(client.Caches, learned)
 
 	// The corpus writer. One per process, and the only way anything enters the corpus.
 	learner := learn.New(gate, learn.Options{
@@ -266,6 +271,7 @@ func registerServices(
 		GuildConcurrency:   cfg.IngestGuildConcurrency,
 		ChannelConcurrency: cfg.IngestChannelConcurrency,
 		BatchDelay:         cfg.IngestBatchDelay,
+		Learn:              learned,
 	})
 	// History repair. Registered unconditionally and gated inside Start, so an operator
 	// turning it on is a restart rather than a different binary, and so the service can
@@ -279,6 +285,7 @@ func registerServices(
 		ChannelConcurrency: 2,
 		BatchDelay:         time.Second,
 		Retry:              time.Hour,
+		Learn:              learned,
 	})
 	backupSvc := backup.New(corpora, backup.Options{
 		Dir:   cfg.BackupDir,

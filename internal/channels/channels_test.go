@@ -189,7 +189,7 @@ func TestTheCacheResolverFailsClosed(t *testing.T) {
 		"not an id":   {fakeCache{}, "c1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, ok := channels.FromCache(c.cache).Channel(c.id); ok {
+			if _, ok := channels.FromCache(c.cache, nil).Channel(c.id); ok {
 				t.Error("resolved a channel that the cache cannot know about")
 			}
 		})
@@ -203,14 +203,14 @@ func TestTheCacheResolverReadsTheCache(t *testing.T) {
 		10: chanOf(t, `{"id":"10","guild_id":"5","name":"memes","type":0,"nsfw":true}`),
 		11: chanOf(t, `{"id":"11","guild_id":"5","name":"chat","type":11,"parent_id":"10"}`),
 	}
-	info, ok := channels.FromCache(cache).Channel("10")
+	info, ok := channels.FromCache(cache, nil).Channel("10")
 	if !ok {
 		t.Fatal("a channel in the cache did not resolve")
 	}
 	if info.Name != "memes" || !info.Text || !info.NSFW || info.GuildID != "5" || info.ID != "10" {
 		t.Errorf("info = %+v, want the cached channel's name, guild, type and NSFW flag", info)
 	}
-	thread, ok := channels.FromCache(cache).Channel("11")
+	thread, ok := channels.FromCache(cache, nil).Channel("11")
 	if !ok || !thread.NSFW || thread.Text {
 		t.Errorf("thread = %+v, %v: want its channel's NSFW flag and not a text channel", thread, ok)
 	}
@@ -263,27 +263,22 @@ func TestBusiestReadsItsAllowlistPerGuildToo(t *testing.T) {
 	}
 }
 
-// TestHidden. A channel is private when its @everyone overwrite denies View Channel, a
-// private thread always is, and a public thread is as private as its channel.
-func TestHidden(t *testing.T) {
-	open := chanOf(t, `{"id":"20","guild_id":"5","type":0,"permission_overwrites":[{"id":"6","type":0,"allow":"0","deny":"1024"}]}`)
-	staff := chanOf(t, `{"id":"21","guild_id":"5","type":0,"permission_overwrites":[{"id":"5","type":0,"allow":"0","deny":"1024"}]}`)
-	thread := chanOf(t, `{"id":"22","guild_id":"5","type":11,"parent_id":"21"}`)
-	private := chanOf(t, `{"id":"23","guild_id":"5","type":12,"parent_id":"20"}`)
-	for name, c := range map[string]struct {
-		ch, parent discord.GuildChannel
-		want       bool
-	}{
-		"open":                   {open, nil, false},
-		"staff":                  {staff, nil, true},
-		"thread in staff":        {thread, staff, true},
-		"thread in open":         {thread, open, false},
-		"private thread":         {private, open, true},
-		"unknown":                {nil, nil, true},
-		"thread, parent unknown": {thread, nil, true},
-	} {
-		if got := channels.Hidden(c.ch, c.parent); got != c.want {
-			t.Errorf("%s: Hidden = %v, want %v", name, got, c.want)
+// TestOnlyListedChannelsAreLearned. A listed channel and the threads in it are learned; an
+// unlisted one is not, whatever its permissions say.
+func TestOnlyListedChannelsAreLearned(t *testing.T) {
+	cache := fakeCache{
+		20: chanOf(t, `{"id":"20","guild_id":"5","type":0}`),
+		21: chanOf(t, `{"id":"21","guild_id":"5","type":0,"permission_overwrites":[{"id":"5","type":0,"allow":"0","deny":"1024"}]}`),
+		22: chanOf(t, `{"id":"22","guild_id":"5","type":11,"parent_id":"21"}`),
+		23: chanOf(t, `{"id":"23","guild_id":"5","type":12,"parent_id":"20"}`),
+	}
+	res := channels.FromCache(cache, channels.NewLearned([]string{"21"}))
+	for id, want := range map[string]bool{"20": false, "21": true, "22": true, "23": false} {
+		if info, ok := res.Channel(id); !ok || info.Learned != want {
+			t.Errorf("channel %s: Learned = %v (resolved %v), want %v", id, info.Learned, ok, want)
 		}
+	}
+	if channels.NewLearned(nil).Has("20", "") || channels.NewLearned([]string{"20"}).Has("24", "") {
+		t.Error("an empty list or an unlisted channel counted as learned")
 	}
 }

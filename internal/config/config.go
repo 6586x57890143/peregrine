@@ -72,6 +72,10 @@ type Config struct {
 	// PauseAllWrites has and for the same reason: the output is what causes trouble.
 	IgnoreChannels []string // PEREGRINE_IGNORE_CHANNELS
 
+	// LearnChannels are the only channel IDs learned from, threads in them included, and the
+	// only ones ingest reads and images are kept from. Empty learns nothing.
+	LearnChannels []string // PEREGRINE_LEARN_CHANNELS
+
 	// Generation. Everything here is read by internal/markov as of M7a.
 	//
 	// Creativity is deliberately absent and there is no PEREGRINE_CREATIVITY. It was
@@ -364,6 +368,7 @@ func Load() (*Config, error) {
 		BlocklistPath:  l.str("PEREGRINE_BLOCKLIST_PATH", ""),
 		PauseAllWrites: l.boolVal("PEREGRINE_PAUSE_ALL_WRITES", false),
 		IgnoreChannels: l.csv("PEREGRINE_IGNORE_CHANNELS"),
+		LearnChannels:  l.ids("PEREGRINE_LEARN_CHANNELS"),
 
 		// Minimum 2. Order 1 makes the prefix empty, and under the old layout an
 		// empty prefix was one bbolt key holding a map of the entire vocabulary,
@@ -909,6 +914,18 @@ func (l *loader) csv(key string) []string {
 	for _, p := range parts {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ids is a csv of snowflakes. A typo would quietly stop a channel being learned, so it is
+// an error rather than an entry that matches nothing.
+func (l *loader) ids(key string) []string {
+	out := l.csv(key)
+	for _, id := range out {
+		if _, err := strconv.ParseUint(id, 10, 64); err != nil {
+			l.errs = append(l.errs, fmt.Errorf("%s: %q is not a channel ID", key, id))
 		}
 	}
 	return out

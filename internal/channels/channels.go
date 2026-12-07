@@ -45,32 +45,37 @@ type Info struct {
 	// messages in Discord's data model and is not somewhere the bot should be talking.
 	Text bool
 
-	// Private is a channel the server's members at large can't read. See Hidden.
-	Private bool
+	// Learned is whether messages here are learned: the channel, or a thread's channel, is on
+	// the Learned list the resolver was built with.
+	Learned bool
 }
 
-// Hidden is whether ch is shut to @everyone: its @everyone overwrite denies View
-// Channel, or it is a private thread. What is said there is not the server's
-// voice, and learned, it can come back out of the bot in a channel everyone reads.
-// parent is a thread's channel, or nil.
+// Learned is PEREGRINE_LEARN_CHANNELS: the only channels whose messages are learned, and
+// whose images are kept. A thread is learned when its channel is.
 //
-// ponytail: reads the @everyone overwrite only, which is how Discord makes a
-// channel private. A server whose @everyone role can't view anything, opening
-// channels through a member role instead, reads as all public; check the
-// guild's @everyone role too if that is ever seen.
-func Hidden(ch, parent discord.GuildChannel) bool {
-	if ch == nil {
+// A list rather than a rule because no rule read off Discord's permissions held: "@everyone
+// can see it" excluded the members-role channel where a server actually talks, and anything
+// looser lets a staff room's words come back out of the bot where everyone reads. One corpus
+// covers a guild, so this is the whole of what decides what peregrine can say.
+type Learned map[string]struct{}
+
+// NewLearned is the set of ids.
+func NewLearned(ids []string) Learned {
+	l := make(Learned, len(ids))
+	for _, id := range ids {
+		l[id] = struct{}{}
+	}
+	return l
+}
+
+// Has reports whether a channel with this id, in parent (a thread's channel, or ""), is
+// learned.
+func (l Learned) Has(id, parent string) bool {
+	if _, ok := l[id]; ok {
 		return true
 	}
-	if ch.Type() == discord.ChannelTypeGuildPrivateThread {
-		return true
-	}
-	if IsThread(ch.Type()) {
-		return Hidden(parent, nil)
-	}
-	// The @everyone role's ID is the guild's own.
-	o, ok := ch.PermissionOverwrites().Role(ch.GuildID())
-	return ok && o.Deny.Has(discord.PermissionViewChannel)
+	_, ok := l[parent]
+	return ok && parent != ""
 }
 
 // IsThread is whether t is a thread of any kind.
@@ -101,10 +106,14 @@ type Cache interface {
 	Channel(channelID snowflake.ID) (discord.GuildChannel, bool)
 }
 
-// FromCache returns a Resolver backed by disgo's channel cache. A nil cache resolves nothing.
-func FromCache(c Cache) Resolver { return cacheResolver{c: c} }
+// FromCache returns a Resolver backed by disgo's channel cache, marking the channels on learn.
+// A nil cache resolves nothing.
+func FromCache(c Cache, learn Learned) Resolver { return cacheResolver{c: c, learn: learn} }
 
-type cacheResolver struct{ c Cache }
+type cacheResolver struct {
+	c     Cache
+	learn Learned
+}
 
 func (r cacheResolver) Channel(id string) (Info, bool) {
 	sid, err := snowflake.Parse(id)
@@ -116,7 +125,9 @@ func (r cacheResolver) Channel(id string) (Info, bool) {
 		return Info{}, false
 	}
 	var parent discord.GuildChannel
+	parentID := ""
 	if IsThread(ch.Type()) && ch.ParentID() != nil {
+		parentID = ch.ParentID().String()
 		parent, _ = r.c.Channel(*ch.ParentID())
 	}
 	return Info{
@@ -125,7 +136,7 @@ func (r cacheResolver) Channel(id string) (Info, bool) {
 		NSFW:    nsfw(ch) || nsfw(parent),
 		GuildID: ch.GuildID().String(),
 		Text:    ch.Type() == discord.ChannelTypeGuildText,
-		Private: Hidden(ch, parent),
+		Learned: r.learn.Has(id, parentID),
 	}, true
 }
 

@@ -335,6 +335,11 @@ func (l *Learner) recordAuthor(w *storage.Writer, author names.User) (string, er
 		return "", nil
 	}
 
+	// The bot's own replies are learned but are not chat: counted, it ranked on its own
+	// weekly board.
+	if author.UserID == l.botID {
+		return canonical, nil
+	}
 	stat, _, err := w.UserStat(author.UserID)
 	if err != nil {
 		return "", fmt.Errorf("read stats for %s: %w", author.UserID, err)
