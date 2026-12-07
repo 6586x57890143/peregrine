@@ -27,8 +27,8 @@ import (
 	"github.com/6586x57890143/peregrine/internal/plugins/voicenote"
 	"github.com/6586x57890143/peregrine/internal/safety"
 	"github.com/6586x57890143/peregrine/internal/storage"
-	"github.com/6586x57890143/peregrine/internal/wheel"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/skua/game/scramble"
+	"github.com/6586x57890143/skua/game/wheel"
 )
 
 // registerServices builds every feature and registers it.
@@ -121,7 +121,7 @@ func registerServices(
 	// and taking the whole bot down because a 64 KB word list would not load meant an
 	// unrelated asset problem killed learning, generation and every other behaviour with it.
 	// A nil dictionary makes Manager.Available report false and every entry point decline.
-	dict, err := wordgame.LoadDictionary(cfg.WordGameDictionary, wordgame.DictionaryOptions{
+	dict, err := scramble.LoadDictionary(cfg.WordGameDictionary, scramble.DictionaryOptions{
 		MinLength: cfg.WordGameMinLength,
 		MaxLength: cfg.WordGameMaxLength,
 	})
@@ -130,7 +130,7 @@ func registerServices(
 	} else {
 		log.Info("word game dictionary loaded", "words", dict.Len())
 	}
-	manager := wordgame.NewManager(dict, nil, tracker, wordgame.Options{
+	manager := scramble.NewManager(dict, nil, tracker, scramble.Options{
 		Timeout:           cfg.WordGameTimeout,
 		AnnounceTTL:       cfg.WordGameAnnounceTTL,
 		ActivityWindow:    cfg.WordGameActivityWindow,
@@ -200,6 +200,7 @@ func registerServices(
 	gamesSvc := games.New(corpora, guard, manager, wheels, tracker, resolver, members, games.Options{
 		Enabled:             cfg.EnableWordGames,
 		Wheel:               cfg.EnableWheel,
+		Quickdraw:           cfg.EnableQuickdraw,
 		WheelRepostAfter:    cfg.WheelRepostAfter,
 		WheelAssetURL:       cfg.WheelAssetURL,
 		Mode:                games.Mode(cfg.WordGameMode),

@@ -10,6 +10,7 @@ import (
 
 	"github.com/6586x57890143/peregrine/internal/channels"
 	"github.com/6586x57890143/peregrine/internal/storage"
+	"github.com/disgoorg/disgo/discord"
 )
 
 // Runtime settings: where puzzles may run, how they start, and how often.
@@ -146,6 +147,57 @@ func (s settings) String() string {
 	}
 	return fmt.Sprintf("%s, in %s, the wheel in %s, %s", mode, where(s.Channels),
 		where(s.WheelChannels), s.starters())
+}
+
+// panel is the settings as DESIGN.md's panel: the head, what just changed as checked lines,
+// the mode in the facts grid, and the lists under it with bold keys, since a code block would
+// show their mentions as raw markup. Quickdraw runs where the scramble does, so it shares
+// that line.
+func (s settings) panel(changed []string) []discord.LayoutComponent {
+	parts := []discord.ContainerSubComponent{
+		discord.NewTextDisplay("**games** · settings\n-# change with /" + configCommandName),
+	}
+	if len(changed) > 0 {
+		lines := make([]string, len(changed))
+		for i, c := range changed {
+			lines[i] = "✓ " + c
+		}
+		parts = append(parts, discord.NewTextDisplay(strings.Join(lines, "\n")))
+	}
+	facts := [][2]string{{"mode", "activity"}}
+	if s.Mode == ModeInterval {
+		facts = [][2]string{{"mode", "interval"}, {"every", shortDuration(s.Interval)}}
+	}
+	parts = append(parts, discord.NewTextDisplay(readout(facts)),
+		discord.NewTextDisplay(strings.Join([]string{
+			"**scramble, quickdraw** " + where(s.Channels),
+			"**wheel** " + where(s.WheelChannels),
+			"**starters** " + strings.TrimPrefix(s.starters(), "started by "),
+		}, "\n")))
+	return []discord.LayoutComponent{discord.NewContainer(parts...).WithAccentColor(accentInfo)}
+}
+
+// shortDuration is DESIGN.md's duration: the two largest units, the second only when it is not
+// zero (45s, 12m, 3h 12m, 2d 4h).
+func shortDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	units := []struct {
+		name string
+		size time.Duration
+	}{{"d", 24 * time.Hour}, {"h", time.Hour}, {"m", time.Minute}, {"s", time.Second}}
+	for i, u := range units {
+		if d < u.size && i < len(units)-1 {
+			continue
+		}
+		out := fmt.Sprintf("%d%s", d/u.size, u.name)
+		if i+1 < len(units) {
+			if rest := (d % u.size) / units[i+1].size; rest > 0 {
+				out += fmt.Sprintf(" %d%s", rest, units[i+1].name)
+			}
+		}
+		return out
+	}
+	return "0s"
 }
 
 // where renders an allowlist. Channel mentions rather than names: Discord renders them as

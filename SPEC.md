@@ -57,8 +57,8 @@ internal/generate/       prompt to sentence, per-channel memory
 internal/names/          who a message is about, and what the corpus calls them
 internal/channels/       what a channel is, from the state cache
 internal/activity/       where people are talking, from gateway traffic
-internal/wordgame/       scramble games and the leaderboard
-internal/wheel/          the wheel game engine; wheelart draws its strips
+internal/leaderboard/    the weekly board, ranked by skua/game's Rank and Week
+internal/wheelart/       draws the wheel's strips (the engines are skua/game)
 internal/tuning/         the tuning export's wire types (stdlib only)
 internal/plugins/        chat, aggro, images, games, autopost, health, backup, ingest,
                          repair, tuning, voicenote
@@ -369,7 +369,9 @@ These are the product.
 - **Replies.** The `chat` reactor is a table of steps; only commands consume a message. A command
   matches the whole trimmed message, so a reply that happens to start with one is still a reply.
 - **Custom emotes.** `:shortcode:` resolves against the guilds in the state cache.
-- **Games.** Word scrambles with a hint ladder and gauntlets, and the wheel, all under `/game`.
+- **Games.** Word scrambles with a hint ladder and gauntlets, the wheel, and quickdraw (first
+  shot after a random draw takes the pot, judged on Discord's timestamps), all under `/game`, on
+  the shared bird game library (`skua/game`).
   `/leaderboard` and `/wallet` stand alone. Engines do no I/O; the service
   sends through the guard.
 - **Bird aggro.** Targets someone the bot has seen speak recently, from the activity tracker.

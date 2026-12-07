@@ -1,7 +1,7 @@
 // Package games is the Discord half of the word games: announcing puzzles, deleting them,
 // recording wins, and the two bang commands.
 //
-// internal/wordgame owns the game itself and performs no I/O at all: it returns what should
+// skua/game/scramble owns the game itself and performs no I/O at all: it returns what should
 // be said or deleted and this package sends it through the guard. That split is what stops
 // a word-game announcement skipping mention suppression or the emit gate, and it is what
 // makes the whole game testable without a gateway connection.
@@ -36,8 +36,9 @@ import (
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/names"
 	"github.com/6586x57890143/peregrine/internal/storage"
-	"github.com/6586x57890143/peregrine/internal/wheel"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/skua/game/quickdraw"
+	"github.com/6586x57890143/skua/game/scramble"
+	"github.com/6586x57890143/skua/game/wheel"
 )
 
 // Guard is the send chokepoint.
@@ -71,6 +72,14 @@ type Guard interface {
 		components ...discord.LayoutComponent) bool
 	RespondModal(i *discordguard.Interaction, customID, title string, inputs ...discordguard.Input) bool
 	Acknowledge(i *discordguard.Interaction) bool
+
+	// Components V2 cards, for quickdraw. EditCardAt reports the time Discord stamped on the
+	// edit, which every shot is judged against.
+	SendCard(channelID string, card ...discord.LayoutComponent) (*discord.Message, bool)
+	EditCard(channelID, messageID string, card ...discord.LayoutComponent) bool
+	EditCardAt(channelID, messageID string, card ...discord.LayoutComponent) (time.Time, bool)
+	UpdateCard(i *discordguard.Interaction, card ...discord.LayoutComponent) bool
+	RespondCard(i *discordguard.Interaction, ephemeral bool, card ...discord.LayoutComponent) bool
 }
 
 // Counter is the activity the service reads: where it is busy, for interval mode, and how
@@ -150,6 +159,9 @@ type Options struct {
 	// reach zero means its bottom rungs are free and the wait-or-guess decision the ladder
 	// exists to create does not exist. Same shape as the HINT_AFTER/TIMEOUT check next to it.
 	PointsBase int
+
+	// Quickdraw turns on /game quickdraw.
+	Quickdraw bool
 }
 
 // Service is the feature.
@@ -160,7 +172,7 @@ type Service struct {
 	// another server's channels.
 	corpora  *storage.Set
 	guard    Guard
-	manager  *wordgame.Manager
+	manager  *scramble.Manager
 	wheels   *wheel.Manager
 	counter  Counter
 	resolver channels.Resolver
@@ -185,7 +197,7 @@ type Service struct {
 
 	// The slash command's two dependencies, both filled in by Init from core.Deps. Nil in
 	// tests that do not exercise it, which every path here tolerates: a service that needed a
-	// gateway to be testable would be the shape internal/wordgame exists to avoid.
+	// gateway to be testable would be the shape the engine exists to avoid.
 	client     *bot.Client
 	dispatcher *core.Dispatcher
 
@@ -195,10 +207,17 @@ type Service struct {
 	// counts consecutive failed repaints.
 	wheelPostedAt   map[string]time.Time
 	wheelPaintFails map[string]int
+
+	// Quickdraw: the engine, each live round's card and its players' names. Both maps hold
+	// only channels with a live round, which the engine caps (Rules.Channels).
+	draws    *quickdraw.Engine
+	qdCards  map[uint64]string
+	qdNames  map[uint64]map[uint64]string
+	qdSteady map[uint64]time.Time // when Discord stamped each round's steady edit
 }
 
 // New builds the service.
-func New(corpora *storage.Set, guard Guard, manager *wordgame.Manager, wheels *wheel.Manager,
+func New(corpora *storage.Set, guard Guard, manager *scramble.Manager, wheels *wheel.Manager,
 	counter Counter, resolver channels.Resolver, members names.Session,
 	opts Options) *Service {
 	return &Service{
@@ -207,6 +226,10 @@ func New(corpora *storage.Set, guard Guard, manager *wordgame.Manager, wheels *w
 		guilds:          map[string]*guildState{},
 		wheelPostedAt:   map[string]time.Time{},
 		wheelPaintFails: map[string]int{},
+		draws:           quickdraw.New(quickdraw.Rules{}, nil),
+		qdCards:         map[uint64]string{},
+		qdNames:         map[uint64]map[uint64]string{},
+		qdSteady:        map[uint64]time.Time{},
 	}
 }
 
@@ -270,6 +293,14 @@ func (s *Service) Start(ctx context.Context) error {
 		})
 	}
 
+	if s.quickdrawOn() {
+		loops = append(loops, core.Loop{
+			Name:  "quickdraw-sweep",
+			Every: quickdrawTick,
+			Fn:    func(context.Context) { s.quickdrawSweep() },
+		})
+	}
+
 	if s.wheelOn() {
 		loops = append(loops, core.Loop{
 			Name:  "wheel-sweep",
@@ -313,6 +344,22 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	case <-done:
 	case <-ctx.Done():
 		log.Println("[WARN] Word-game loops still running at the shutdown deadline.")
+	}
+
+	// A round does not outlive the process: every live one is called off and its antes go
+	// back now, while REST is still open, rather than as a refund on the next load.
+	s.mu.Lock()
+	live := make([]uint64, 0, len(s.qdCards))
+	for ch := range s.qdCards {
+		live = append(live, ch)
+	}
+	s.mu.Unlock()
+	for _, ch := range live {
+		if ctx.Err() != nil {
+			// The boards below are not re-derivable; the antes still held come back on load.
+			break
+		}
+		s.qdFinish(ch, s.draws.Abort(ch), true)
 	}
 
 	// Every loaded board, and a failure on one does not skip the rest: each is a week of wins
@@ -569,7 +616,7 @@ func (s *Service) start(channelID string) {
 // its original announcement up and is perfectly playable, so abandoning it would delete a live
 // game because a decoration failed to render. Folding the abandon in here got that second case
 // wrong, and a test asking what a refused hint costs the winner is what found it.
-func (s *Service) announce(g *wordgame.Game) bool {
+func (s *Service) announce(g *scramble.Game) bool {
 	msg, ok := s.guard.Send(g.ChannelID, puzzleMessage(g, s.points(g)))
 	if !ok {
 		return false
@@ -587,7 +634,7 @@ func (s *Service) announce(g *wordgame.Game) bool {
 // stopped advancing the level itself: a hint the guard refused to post never reached the
 // channel, and charging for help nobody could see is the kind of unfairness that is invisible
 // from the log and obvious to whoever lost the point.
-func (s *Service) points(g *wordgame.Game) int {
+func (s *Service) points(g *scramble.Game) int {
 	return max(s.opts.PointsBase-g.HintLevel, 1)
 }
 
@@ -598,7 +645,7 @@ func (s *Service) points(g *wordgame.Game) int {
 func (s *Service) startGauntlet(channelID string, n int) {
 	queued, err := s.manager.Queue(channelID, n)
 	switch {
-	case errors.Is(err, wordgame.ErrGauntletInProgress):
+	case errors.Is(err, scramble.ErrGauntletInProgress):
 		remaining, total := s.manager.Gauntlet(channelID)
 		s.guard.Send(channelID, fmt.Sprintf(
 			"a gauntlet is already running here: %d of %d to go", remaining, total))
@@ -665,12 +712,12 @@ func (s *Service) startOnRequest(guildID, channelID string, who Requester, arg s
 
 	g, err := s.manager.StartWord(channelID, arg)
 	switch {
-	case errors.Is(err, wordgame.ErrGameInProgress):
+	case errors.Is(err, scramble.ErrGameInProgress):
 		// Reported to the channel, because the operator asked for something and deserves to
 		// know why it did not happen.
 		s.guard.Send(channelID, "a game is already running here")
 		return
-	case errors.Is(err, wordgame.ErrUnusableWord):
+	case errors.Is(err, scramble.ErrUnusableWord):
 		// Also reported, and it names the rules rather than saying no. The operator typed a
 		// word and the interesting information is which rule it broke.
 		minLen, maxLen := s.manager.WordBounds()

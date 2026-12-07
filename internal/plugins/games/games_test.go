@@ -21,7 +21,7 @@ import (
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/dbtest"
 	"github.com/6586x57890143/peregrine/internal/storage"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/skua/game/scramble"
 )
 
 func flake(n int) string {
@@ -59,6 +59,10 @@ type fakeGuard struct {
 	refuseEmbed bool
 	refuseEdit  bool
 	acks        int
+
+	cards      []cardOp
+	refuseDraw bool
+	stamp      time.Time
 }
 
 type cardEdit struct {
@@ -263,7 +267,7 @@ func (g *fakeGuard) Delete(_, messageID string) bool {
 
 // maskFragment is what an unrevealed letter looks like in a puzzle message.
 //
-// The escaped underscore from internal/wordgame's hidden constant, spelled out here rather than
+// The escaped underscore from skua/game/scramble's hidden constant, spelled out here rather than
 // imported, because it is unexported there and because a test that read the same constant the
 // renderer does could not tell a mask from an empty string.
 const maskFragment = `\_ \_`
@@ -345,7 +349,7 @@ func (f fakeChannels) Channel(id string) (channels.Info, bool) {
 	return info, ok
 }
 
-func fixture(t *testing.T, opts Options) (*Service, *fakeGuard, *wordgame.Manager, *activity.Tracker) {
+func fixture(t *testing.T, opts Options) (*Service, *fakeGuard, *scramble.Manager, *activity.Tracker) {
 	t.Helper()
 	return fixtureWithTimeout(t, opts, time.Minute)
 }
@@ -353,15 +357,15 @@ func fixture(t *testing.T, opts Options) (*Service, *fakeGuard, *wordgame.Manage
 // fixtureWithTimeout is fixture with a chosen puzzle timeout, so the sweep can be tested by
 // making a game expire rather than by reaching into the Manager's clock. A test-only setter on
 // the Manager would be production API that exists for tests.
-func fixtureWithTimeout(t *testing.T, opts Options, timeout time.Duration) (*Service, *fakeGuard, *wordgame.Manager, *activity.Tracker) {
+func fixtureWithTimeout(t *testing.T, opts Options, timeout time.Duration) (*Service, *fakeGuard, *scramble.Manager, *activity.Tracker) {
 	t.Helper()
 
-	dict, err := wordgame.LoadDictionary("", wordgame.DictionaryOptions{MinLength: 5, MaxLength: 12})
+	dict, err := scramble.LoadDictionary("", scramble.DictionaryOptions{MinLength: 5, MaxLength: 12})
 	if err != nil {
 		t.Fatalf("LoadDictionary: %v", err)
 	}
 	tracker := activity.New(activity.Options{})
-	manager := wordgame.NewManager(dict, nil, tracker, wordgame.Options{
+	manager := scramble.NewManager(dict, nil, tracker, scramble.Options{
 		Timeout:           timeout,
 		AnnounceTTL:       30 * time.Second,
 		ActivityWindow:    5 * time.Minute,
@@ -757,12 +761,12 @@ func (c *countingMembers) total() int {
 // The ordering is the part with teeth, and it is asserted below: the new card goes up BEFORE the
 // old one comes down.
 func TestTheSweepRepostsTheAnnouncementToDeliverAHint(t *testing.T) {
-	dict, err := wordgame.LoadDictionary("", wordgame.DictionaryOptions{MinLength: 5, MaxLength: 12})
+	dict, err := scramble.LoadDictionary("", scramble.DictionaryOptions{MinLength: 5, MaxLength: 12})
 	if err != nil {
 		t.Fatalf("LoadDictionary: %v", err)
 	}
 	tracker := activity.New(activity.Options{})
-	manager := wordgame.NewManager(dict, nil, tracker, wordgame.Options{
+	manager := scramble.NewManager(dict, nil, tracker, scramble.Options{
 		Timeout: time.Minute,
 		// Milliseconds, and slept past below. WHEN a hint is due is pinned in the Manager's
 		// own tests against an injected clock; this one is about the wiring, and a nanosecond

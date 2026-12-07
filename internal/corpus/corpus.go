@@ -18,7 +18,11 @@
 // disagreements between them is finding 17.
 package corpus
 
-import "time"
+import (
+	"time"
+
+	"github.com/6586x57890143/skua/game"
+)
 
 // Successor is one continuation of an n-gram prefix, with everything generation
 // needs to score it.
@@ -90,14 +94,11 @@ type WeeklyStat struct {
 //
 // It is pure and takes no clock, which is what lets both callers be tested by moving time
 // rather than by waiting for a Monday.
+//
+// It is game.Week, the boundary every bird's boards share: Monday 00:00 UTC.
 func StartOfWeekUTC(t time.Time) time.Time {
-	u := t.UTC()
-	weekday := int(u.Weekday())
-	if weekday == 0 {
-		weekday = 7 // Sunday ends a week here rather than starting one
-	}
-	return time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC).
-		AddDate(0, 0, -(weekday - 1))
+	start, _, _ := game.Week(t)
+	return start
 }
 
 // WordPos carries the positional and association data generation uses to bias

@@ -5,7 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/peregrine/internal/leaderboard"
+	"github.com/6586x57890143/skua/game/scramble"
 )
 
 // The puzzle's rendering: a plain chat message.
@@ -56,7 +57,7 @@ const sep = " · "
 // One function for the announcement and every repost of it, because they are the same message at
 // different moments and two builders would be two places for the round number or the stake to go
 // stale.
-func puzzleMessage(g *wordgame.Game, points int) string {
+func puzzleMessage(g *scramble.Game, points int) string {
 	// The call to action, back by request and lowercase like everything else. It costs a line
 	// on every puzzle, which is why it is the ONLY line above the scramble: the layout under it
 	// is unchanged, so the header still carries the word and the subtext still carries the rest.
@@ -69,7 +70,7 @@ func puzzleMessage(g *wordgame.Game, points int) string {
 
 	if g.HintLevel > 0 {
 		// NOT wrapped in backticks, and that is a collision with existing code rather than a
-		// preference. hidden in internal/wordgame/hint.go is an ESCAPED underscore, because an
+		// preference. hidden in skua/game/scramble/hint.go is an ESCAPED underscore, because an
 		// underscore is italic markup and a mask is mostly underscores; inside an inline code
 		// span a backslash is literal, so backticks would render "p \_ \_ e". Monospace
 		// alignment is not worth either un-escaping that constant or growing a second Mask.
@@ -92,7 +93,7 @@ func puzzleMessage(g *wordgame.Game, points int) string {
 // solvedMessage announces a win.
 func solvedMessage(winner, word string, solveTime time.Duration, points int) string {
 	return fmt.Sprintf("**%s** got **%s**\n%s",
-		wordgame.TruncateRunes(winner, 32), word,
+		leaderboard.TruncateRunes(winner, 32), word,
 		subtext(fmt.Sprintf("%.2fs", solveTime.Seconds()), fmt.Sprintf("%d pts", points)))
 }
 
@@ -117,7 +118,7 @@ func timeoutMessage(word string) string {
 //
 // Capped at recapPlaces, because a long run in a busy channel can have more winners than anybody
 // wants to read on one line, and the people who took nothing are not the story.
-func gauntletDoneMessage(rounds int, standings []wordgame.Standing) string {
+func gauntletDoneMessage(rounds int, standings []scramble.Standing) string {
 	if len(standings) == 0 {
 		// Said rather than omitted, for the same reason the leaderboard says "no points this
 		// week": a missing line is indistinguishable from a bug.
@@ -131,7 +132,7 @@ func gauntletDoneMessage(rounds int, standings []wordgame.Standing) string {
 			break
 		}
 		parts = append(parts, fmt.Sprintf("%s **%s** %d",
-			place(i), wordgame.TruncateRunes(recapName(st), 16), st.Points))
+			place(i), leaderboard.TruncateRunes(recapName(st), 16), st.Points))
 	}
 	return fmt.Sprintf("that's all %s\n%s\n%s",
 		plural(rounds, "round"), strings.Join(parts, sep),
@@ -152,7 +153,7 @@ func place(i int) string {
 
 // recapName falls back to the ID rather than rendering an empty bold pair, matching the
 // leaderboard's own fallback: showing the ID beats showing nothing.
-func recapName(st wordgame.Standing) string {
+func recapName(st scramble.Standing) string {
 	if st.Name == "" {
 		return st.UserID
 	}

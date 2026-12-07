@@ -12,7 +12,7 @@ import (
 	"github.com/6586x57890143/peregrine/internal/activity"
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/dbtest"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/skua/game/scramble"
 )
 
 // M25 at the plugin seam: the run, the price of a hint, and the two orderings that decide
@@ -229,9 +229,9 @@ const theWord = "peregrine"
 // the Manager's own tests against an injected clock, and a nanosecond deadline is not reliably in
 // the past on a platform whose clock ticks in milliseconds, which is a flake rather than a
 // finding.
-func fixtureHinting(t *testing.T) (*Service, *fakeGuard, *wordgame.Manager, *activity.Tracker) {
+func fixtureHinting(t *testing.T) (*Service, *fakeGuard, *scramble.Manager, *activity.Tracker) {
 	t.Helper()
-	return fixtureDict(t, enabled(), wordgame.Options{
+	return fixtureDict(t, enabled(), scramble.Options{
 		Timeout:     time.Minute,
 		AnnounceTTL: 30 * time.Second,
 		HintAfter:   time.Millisecond,
@@ -241,9 +241,9 @@ func fixtureHinting(t *testing.T) (*Service, *fakeGuard, *wordgame.Manager, *act
 
 // fixtureGauntlet is the fixture with no hints and no gap, so a run advances the instant a puzzle
 // concludes and the sweep can be driven without a clock.
-func fixtureGauntlet(t *testing.T) (*Service, *fakeGuard, *wordgame.Manager, *activity.Tracker) {
+func fixtureGauntlet(t *testing.T) (*Service, *fakeGuard, *scramble.Manager, *activity.Tracker) {
 	t.Helper()
-	return fixtureDict(t, enabled(), wordgame.Options{
+	return fixtureDict(t, enabled(), scramble.Options{
 		Timeout:     time.Minute,
 		AnnounceTTL: 30 * time.Second,
 		GauntletGap: 0,
@@ -253,9 +253,9 @@ func fixtureGauntlet(t *testing.T) (*Service, *fakeGuard, *wordgame.Manager, *ac
 
 // fixtureDictOpts is fixtureGauntlet with different service Options, for the tests whose subject
 // is a flag rather than the game.
-func fixtureDictOpts(t *testing.T, opts Options) (*Service, *fakeGuard, *wordgame.Manager, *activity.Tracker) {
+func fixtureDictOpts(t *testing.T, opts Options) (*Service, *fakeGuard, *scramble.Manager, *activity.Tracker) {
 	t.Helper()
-	return fixtureDict(t, opts, wordgame.Options{
+	return fixtureDict(t, opts, scramble.Options{
 		Timeout:     time.Minute,
 		AnnounceTTL: 30 * time.Second,
 		GauntletMax: 10,
@@ -263,8 +263,8 @@ func fixtureDictOpts(t *testing.T, opts Options) (*Service, *fakeGuard, *wordgam
 }
 
 // fixtureDict wires the service over a one-word dictionary.
-func fixtureDict(t *testing.T, opts Options, mopts wordgame.Options) (
-	*Service, *fakeGuard, *wordgame.Manager, *activity.Tracker,
+func fixtureDict(t *testing.T, opts Options, mopts scramble.Options) (
+	*Service, *fakeGuard, *scramble.Manager, *activity.Tracker,
 ) {
 	t.Helper()
 
@@ -272,13 +272,13 @@ func fixtureDict(t *testing.T, opts Options, mopts wordgame.Options) (
 	if err := os.WriteFile(path, []byte(theWord+"\n"), 0o600); err != nil {
 		t.Fatalf("write dictionary: %v", err)
 	}
-	dict, err := wordgame.LoadDictionary(path, wordgame.DictionaryOptions{MinLength: 5, MaxLength: 12})
+	dict, err := scramble.LoadDictionary(path, scramble.DictionaryOptions{MinLength: 5, MaxLength: 12})
 	if err != nil {
 		t.Fatalf("LoadDictionary: %v", err)
 	}
 
 	tracker := activity.New(activity.Options{})
-	manager := wordgame.NewManager(dict, nil, tracker, mopts)
+	manager := scramble.NewManager(dict, nil, tracker, mopts)
 	guard := &fakeGuard{}
 	chans := fakeChannels{"c1": {ID: "c1", Name: "memes", Text: true}}
 

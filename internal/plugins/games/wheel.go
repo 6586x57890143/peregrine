@@ -14,10 +14,10 @@ import (
 
 	"github.com/6586x57890143/peregrine/internal/names"
 	"github.com/6586x57890143/peregrine/internal/storage"
-	"github.com/6586x57890143/peregrine/internal/wheel"
+	"github.com/6586x57890143/skua/game/wheel"
 )
 
-// The wheel, M35: the Discord half of internal/wheel.
+// The wheel, M35: the Discord half of skua/game/wheel.
 //
 // It lives in games rather than in a service of its own for one reason that decides it: the
 // weekly board is games' in-memory Leaderboard, and saveBoard writes that copy over the blob
@@ -70,7 +70,7 @@ const (
 	wheelCommandName  = "wheel" // a subcommand of /game as of M37
 	walletCommandName = "wallet"
 
-	// walletKey is the lifetime wallet: a JSON map of user ID to gold, beside the weekly
+	// walletKey is the wallet, a balance: a JSON map of user ID to gold, beside the weekly
 	// board in the same bucket. It is never cached; each payout reads and writes it inside
 	// the one transaction that also saves the board.
 	walletKey = "wallet"
@@ -487,7 +487,7 @@ func readWallet(r *storage.Reader) (map[string]int, error) {
 	return wallet, nil
 }
 
-// handleWallet is /wallet: lifetime gold in this server, and this week's.
+// handleWallet is /wallet: the gold balance in this server (quickdraw antes come out of it), and this week.s winnings.
 func (s *Service) handleWallet(i *discordguard.Interaction) {
 	if i.GuildID == "" {
 		s.guard.Respond(i, "wallets are per server, ask in one", true)

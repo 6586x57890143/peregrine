@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/6586x57890143/peregrine/internal/wheel"
+	"github.com/6586x57890143/skua/game/wheel"
 )
 
 // The card links to the committed files, so they have to be what this package draws. Pixels

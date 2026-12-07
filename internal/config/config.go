@@ -37,9 +37,9 @@ import (
 // call Load.
 type Config struct {
 	// Credentials and identity.
-	Token       string // DISCORD_BOT_TOKEN
+	Token        string   // DISCORD_BOT_TOKEN
 	AdminUserIDs []string // PEREGRINE_BOOTSTRAP_ADMIN_USER_ID, comma separated: the break glass
-	LogLevel    string // LOG_LEVEL
+	LogLevel     string   // LOG_LEVEL
 
 	// Storage.
 	//
@@ -230,7 +230,10 @@ type Config struct {
 	// The wheel, M35: a Wheel of Fortune match somebody opens with /wheel. On by default
 	// for the reason word games are: it posts nothing unprompted, and a command that only
 	// exists when an operator remembered a flag is a feature nobody finds.
-	EnableWheel      bool          // PEREGRINE_ENABLE_WHEEL
+	EnableWheel bool // PEREGRINE_ENABLE_WHEEL
+	// Quickdraw: a reaction duel somebody opens with /game quickdraw. On by default for the
+	// wheel's reason.
+	EnableQuickdraw  bool          // PEREGRINE_ENABLE_QUICKDRAW
 	WheelPuzzles     string        // PEREGRINE_WHEEL_PUZZLES
 	WheelLobby       time.Duration // PEREGRINE_WHEEL_LOBBY
 	WheelMinPlayers  int           // PEREGRINE_WHEEL_MIN_PLAYERS
@@ -338,9 +341,9 @@ var deferredVars = map[string]string{
 func Load() (*Config, error) {
 	l := &loader{}
 	cfg := &Config{
-		Token:       os.Getenv("DISCORD_BOT_TOKEN"),
+		Token:        os.Getenv("DISCORD_BOT_TOKEN"),
 		AdminUserIDs: l.csv("PEREGRINE_BOOTSTRAP_ADMIN_USER_ID"),
-		LogLevel:    l.enum("LOG_LEVEL", "info", "debug", "info", "warn", "error"),
+		LogLevel:     l.enum("LOG_LEVEL", "info", "debug", "info", "warn", "error"),
 
 		// The relative default is kept because it is what a `go run ./cmd/bot`
 		// from the repo root has always used. It is wrong in a container and
@@ -575,9 +578,10 @@ func Load() (*Config, error) {
 		WordGameGauntletMax: l.intVal("PEREGRINE_WORDGAME_GAUNTLET_MAX", 10, 1, 50),
 		WordGameGauntletGap: l.dur("PEREGRINE_WORDGAME_GAUNTLET_GAP", 5*time.Second, 0, 5*time.Minute),
 
-		EnableWheel:  l.boolVal("PEREGRINE_ENABLE_WHEEL", true),
-		WheelPuzzles: l.str("PEREGRINE_WHEEL_PUZZLES", ""),
-		WheelLobby:   l.dur("PEREGRINE_WHEEL_LOBBY", time.Minute, 15*time.Second, 10*time.Minute),
+		EnableWheel:     l.boolVal("PEREGRINE_ENABLE_WHEEL", true),
+		EnableQuickdraw: l.boolVal("PEREGRINE_ENABLE_QUICKDRAW", true),
+		WheelPuzzles:    l.str("PEREGRINE_WHEEL_PUZZLES", ""),
+		WheelLobby:      l.dur("PEREGRINE_WHEEL_LOBBY", time.Minute, 15*time.Second, 10*time.Minute),
 		// One by default, so a single person can play: a lobby that needs a second player in a
 		// quiet channel is a game that mostly does not start. Set two to stop solo play.
 		WheelMinPlayers: l.intVal("PEREGRINE_WHEEL_MIN_PLAYERS", 1, 1, 10),

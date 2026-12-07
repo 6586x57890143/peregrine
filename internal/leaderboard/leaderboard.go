@@ -1,4 +1,4 @@
-package wordgame
+package leaderboard
 
 import (
 	"encoding/json"
@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/6586x57890143/skua/game"
 
 	"github.com/6586x57890143/peregrine/internal/corpus"
 )
@@ -346,7 +348,7 @@ func (l *Leaderboard) Scores() map[string]int {
 // playing all week. Overpaying the existing entries preserves their ORDER, which is the part
 // players actually notice, and the next weekly reset makes the whole question moot.
 //
-// It lives here and takes perWin as an argument because internal/wordgame reads no
+// It lives here and takes perWin as an argument because the scramble engine reads no
 // configuration; games.Init supplies the number and calls this once on load.
 //
 // Idempotent: an entry that already has points is left alone, so a second call after a win has
@@ -439,27 +441,16 @@ func Rank(scores map[string]int, viewerID string, top, page int) Board {
 		top = 10
 	}
 
-	rows := make([]Row, 0, len(scores))
+	// game.Rank is the shared bird ranking: competition places, ties by key, zero scores
+	// dropped, exactly the rules above.
+	wide := make(map[string]int64, len(scores))
 	for id, score := range scores {
-		if score <= 0 {
-			continue
-		}
-		rows = append(rows, Row{UserID: id, Score: score})
+		wide[id] = int64(score)
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Score != rows[j].Score {
-			return rows[i].Score > rows[j].Score
-		}
-		return rows[i].UserID < rows[j].UserID
-	})
-
-	// One pass assigning competition ranks: the rank only moves when the score does.
-	rank := 0
-	for i := range rows {
-		if i == 0 || rows[i].Score != rows[i-1].Score {
-			rank = i + 1
-		}
-		rows[i].Rank = rank
+	ranked := game.Rank(wide)
+	rows := make([]Row, len(ranked))
+	for i, st := range ranked {
+		rows[i] = Row{Rank: st.Place, UserID: st.Key, Score: int(st.Score)}
 	}
 
 	// Pages is at least one, so an empty board is page 1 of 1 rather than page 1 of 0, which

@@ -16,7 +16,8 @@ import (
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/snowflake/v2"
 
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/skua/game/quickdraw"
+	"github.com/6586x57890143/skua/game/scramble"
 )
 
 // The slash command: the first application command peregrine has ever registered.
@@ -126,7 +127,7 @@ const (
 // the slash form only when games are on would have made the two disagree. The other direction is
 // the knob-wired-to-nothing shape: a /game wordgame visible in every client for a feature that is off
 // is a command whose only possible answer is a refusal.
-func definitions(wordGames, wheelOn bool) []discord.ApplicationCommandCreate {
+func definitions(wordGames, wheelOn, quickdrawOn bool) []discord.ApplicationCommandCreate {
 	guildOnly := []discord.InteractionContextType{discord.InteractionContextTypeGuild}
 	defs := []discord.ApplicationCommandCreate{discord.SlashCommandCreate{
 		Name:        boardCommandName,
@@ -143,14 +144,14 @@ func definitions(wordGames, wheelOn bool) []discord.ApplicationCommandCreate {
 			},
 		},
 	}}
-	if wheelOn {
+	if wheelOn || quickdrawOn {
 		defs = append(defs, discord.SlashCommandCreate{
 			Name:        walletCommandName,
-			Description: "Your lifetime gold in this server, and this week's",
+			Description: "Your gold in this server, and what you won this week",
 			Contexts:    guildOnly,
 		})
 	}
-	if !wordGames && !wheelOn {
+	if !wordGames && !wheelOn && !quickdrawOn {
 		return defs
 	}
 	game := discord.SlashCommandCreate{Name: commandName, Description: "Start a game", Contexts: guildOnly}
@@ -160,7 +161,21 @@ func definitions(wordGames, wheelOn bool) []discord.ApplicationCommandCreate {
 	if wheelOn {
 		game.Options = append(game.Options, discord.ApplicationCommandOptionSubCommand{
 			Name:        wheelCommandName,
-			Description: "Open a Wheel of Fortune lobby in this channel",
+			Description: "Open a wheel lobby in this channel",
+		})
+	}
+	if quickdrawOn {
+		game.Options = append(game.Options, discord.ApplicationCommandOptionSubCommand{
+			Name:        quickdrawCommandName,
+			Description: "Open a quickdraw: first shot after the draw takes the pot",
+			Options: []discord.ApplicationCommandOption{
+				discord.ApplicationCommandOptionInt{
+					Name:        optStake,
+					Description: "Gold each player puts in (default 0, for the record)",
+					MinValue:    new(0),
+					MaxValue:    new(int(quickdraw.Standard().MaxStake)),
+				},
+			},
 		})
 	}
 	return append(defs, game, configCommand())
@@ -205,7 +220,7 @@ func configCommand() discord.SlashCommandCreate {
 				Description: "Which game the channel option applies to (default: word scramble)",
 				Choices: []discord.ApplicationCommandOptionChoiceString{
 					{Name: "word scramble", Value: gameScramble},
-					{Name: "wheel of fortune", Value: gameWheel},
+					{Name: "the wheel", Value: gameWheel},
 				},
 			},
 			discord.ApplicationCommandOptionString{
@@ -244,7 +259,7 @@ func (s *Service) registerCommands() {
 			"command still works.")
 		return
 	}
-	s.guard.RegisterCommands(s.client.ApplicationID, definitions(s.opts.Enabled, s.wheelOn()))
+	s.guard.RegisterCommands(s.client.ApplicationID, definitions(s.opts.Enabled, s.wheelOn(), s.quickdrawOn()))
 }
 
 // users is the REST that resolves a name nobody's member cache has, or nil with no client.
@@ -300,6 +315,8 @@ func (s *Service) route(i *discordguard.Interaction) {
 				handle = s.handleInteraction
 			case wheelCommandName:
 				handle = s.handleWheel
+			case quickdrawCommandName:
+				handle = s.handleQuickdraw
 			default:
 				// A subcommand this build does not register: a client with a stale command
 				// list, since registration is a bulk overwrite and propagation is not instant.
@@ -320,8 +337,11 @@ func (s *Service) route(i *discordguard.Interaction) {
 		// answered with the wrong thing.
 		name = i.CustomID
 		handle = s.handleBoardButton
-		if strings.HasPrefix(name, wheelPrefix+":") {
+		switch {
+		case strings.HasPrefix(name, wheelPrefix+":"):
 			handle = s.handleWheelButton
+		case strings.HasPrefix(name, qdPrefix+":"):
+			handle = s.handleQuickdrawButton
 		}
 	case discord.InteractionTypeModalSubmit:
 		// Only the wheel opens forms, and its handler ignores an id that is not its own.
@@ -401,10 +421,10 @@ func (s *Service) startWordFor(i *discordguard.Interaction, word string) {
 	g, err := s.manager.StartWord(i.ChannelID, word)
 	switch {
 	case err == nil:
-	case errors.Is(err, wordgame.ErrGameInProgress):
+	case errors.Is(err, scramble.ErrGameInProgress):
 		s.guard.Respond(i, "a game is already running here", true)
 		return
-	case errors.Is(err, wordgame.ErrUnusableWord):
+	case errors.Is(err, scramble.ErrUnusableWord):
 		minLen, maxLen := s.manager.WordBounds()
 		s.guard.Respond(i, fmt.Sprintf(
 			"cannot scramble that. a puzzle word is %d to %d letters, letters only, and "+
@@ -433,7 +453,7 @@ func (s *Service) startGauntletFor(i *discordguard.Interaction, n int) {
 	queued, err := s.manager.Queue(i.ChannelID, n)
 	switch {
 	case err == nil:
-	case errors.Is(err, wordgame.ErrGauntletInProgress):
+	case errors.Is(err, scramble.ErrGauntletInProgress):
 		remaining, total := s.manager.Gauntlet(i.ChannelID)
 		s.guard.Respond(i, fmt.Sprintf(
 			"a gauntlet is already running here: %d of %d to go", remaining, total), true)
@@ -523,7 +543,7 @@ func (s *Service) handleConfig(i *discordguard.Interaction) {
 		// No options is a read. The command with nothing filled in is how an operator asks what
 		// the bot is currently doing, which is the question the log line at startup answers once
 		// and then scrolls away.
-		s.guard.Respond(i, "games: "+s.snapshot(i.GuildID).String(), true)
+		s.guard.RespondCard(i, true, s.snapshot(i.GuildID).panel(nil)...)
 		return
 	}
 
@@ -613,7 +633,7 @@ func (s *Service) handleConfig(i *discordguard.Interaction) {
 	// The change AND the resulting state, because a diff alone leaves an operator guessing at
 	// what the other two dials are, and interval mode with an interval nobody has checked is the
 	// combination that surprises people.
-	s.guard.Respond(i, strings.Join(notes, ", ")+".\ngames: "+set.String(), true)
+	s.guard.RespondCard(i, true, set.panel(notes)...)
 }
 
 // clampInterval keeps a requested period inside the bounds Discord's own option only asks
