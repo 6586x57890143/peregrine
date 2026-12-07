@@ -290,10 +290,13 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   source can answer directly. Two indexes written from the same loop that differ only in what one
   discards are one index (finding 28).
 
-### Games (`internal/plugins/games`, `internal/wordgame`, `internal/wheel`)
+### Games (`internal/plugins/games`, `internal/leaderboard`, `github.com/6586x57890143/skua/game`)
 
-- Engines (`wordgame.Manager`, `wheel`) take no session and do no I/O; they return what to say and
-  the service sends through the guard. One sweep `RunLoop`, no goroutine or timer per game.
+- The engines (`scramble`, `wheel`, `quickdraw`) are the shared bird game library, the `game/`
+  module in the skua repo, tagged `game/vX.Y.Z`. They take no session, do no I/O and are passed
+  the time; the service sends through the guard. An engine change is a skua PR and a new tag, then
+  a bump here; never fork an engine into this repo. One sweep `RunLoop` per game, no goroutine or
+  timer per round. `internal/leaderboard` is peregrine's own board format, ranked by `game.Rank`.
 - Every game is a `/game` subcommand (M37). `/wordgame-config`, `/leaderboard`, `/wallet` stay
   top-level. `TestTheRegisteredCommandMatchesWhatTheHandlerReads` guards registration.
   `!wordgame` still works and refuses non-admins silently in channel (logged).
@@ -315,7 +318,8 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   cancelled on `Abandon`. The run tally lives on the `Manager`, stores names at win time, is taken
   not read, and records against the game's `Rounds`. Both endings go through `finishRun`.
 - Puzzles are plain messages (H2 scramble header, mask not in backticks, deadpan lowercase chrome).
-  The leaderboard and the wheel are embeds. Tests assert payload structure, not copy or decoration.
+  The leaderboard and the wheel are embeds (records); the quickdraw card and `/wordgame-config`
+  are Components V2 panels (DESIGN.md). Tests assert payload structure, not copy or decoration.
 - Leaderboard: rank (competition ranking, ties by user ID) before resolving names; resolve at most
   the rendered rows (`TestTheLeaderboardResolvesOnlyTheNamesItRenders`). Keyed by user ID. Paged
   via `custom_id` `lb:<scope>:<page>`, guild never in it; out-of-range pages clamp; press
@@ -324,6 +328,17 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   is still read. `corpus.StartOfWeekUTC` is the only week boundary; weekly reset compares
   boundaries and catches up.
 - Leaderboard mutex is unexported and marshalling happens under it.
+- Quickdraw: who was first is the shot's snowflake time (interaction ID or message ID) against the
+  draw edit's Discord stamp (`guard.EditCardAt`), never arrival order; no stamp aborts the round.
+  The draw edit paints the round as `Live` (the verdict's round is `Drawing`). A shot counts only
+  from the steady edit's Discord stamp (`qdArmed`): earlier is lobby chat that the queue delivered
+  late, never a false start. Any message is a shot through chat's `quickdraw` step, the one step
+  before the learn gate (a refused message still fired; it never consumes). An ante is escrowed **before** the seat
+  is taken and released if the join does not land; the hold is journalled in the guild's
+  `quickdraw` blob in the same transaction as the wallet debit, refunded on load (a round does not
+  outlive the process) and on shutdown, and cleared per player at settle, with credits, standings
+  and weekly gold in one transaction. Weekly gold counts what a round earned, not the winner's own
+  ante. Runs where the scramble may.
 - Wheel: a `Result` is returned exactly once; engine errors change nothing and every one has a row
   in `wheelRefusals`; every action carries the Turn token; wrong solve text is never stored. Gold
   goes to board and wallet in one transaction; the wallet is never cached. Board tiles are each

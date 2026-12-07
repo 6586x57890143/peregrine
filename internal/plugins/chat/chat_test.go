@@ -99,10 +99,13 @@ func (i *fakeImages) Forget(_ string, ids ...string)                            
 
 type fakeGames struct {
 	guesses    int
+	shots      int
 	commands   []string
 	requesters []games.Requester
 	consume    bool
 }
+
+func (g *fakeGames) Shoot(string, string, string) { g.shots++ }
 
 func (g *fakeGames) Guess(string, string, string, string, string, string) bool {
 	g.guesses++
@@ -383,10 +386,22 @@ func hasSuccessors(t *testing.T, s *storage.Store, prefix string) bool {
 // TestTheLearnGateRunsFirst. A message the bot will not learn from is also not replied to and
 // not reacted to. That is a convenience rather than the protection (the protection is inside
 // the learn path), but the ordering is still behaviour.
+//
+// The one step before it is quickdraw, which only reads the message's time: "say anything" is a
+// shot even when the corpus refuses what was said, and it never consumes.
 func TestTheLearnGateRunsFirst(t *testing.T) {
-	if steps[0].name != "learn-gate" {
-		t.Errorf("the first step is %q, want learn-gate: a message the corpus refuses should "+
-			"not be replied to or reacted to either", steps[0].name)
+	if steps[0].name != "quickdraw" || steps[1].name != "learn-gate" {
+		t.Errorf("steps start %q, %q; want quickdraw then learn-gate: a message the corpus refuses "+
+			"should not be replied to or reacted to either", steps[0].name, steps[1].name)
+	}
+}
+
+// A message the learn gate refuses still reaches quickdraw as a shot.
+func TestARefusedMessageIsStillAShot(t *testing.T) {
+	s, _, _, games, _, _ := fixture(t)
+	s.handle(message("the bird should exampleslur"))
+	if games.shots != 1 || games.guesses != 0 {
+		t.Errorf("shots %d guesses %d: want the shot and no guess", games.shots, games.guesses)
 	}
 }
 

@@ -11,9 +11,9 @@ import (
 	"github.com/disgoorg/disgo/discord"
 
 	"github.com/6586x57890143/peregrine/internal/corpus"
+	"github.com/6586x57890143/peregrine/internal/leaderboard"
 	"github.com/6586x57890143/peregrine/internal/names"
 	"github.com/6586x57890143/peregrine/internal/storage"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
 )
 
 // The leaderboard: one renderer, three ways in.
@@ -97,8 +97,8 @@ type tally struct {
 	// fastest and streak are the week's records, nil when nobody qualifies. Merged across
 	// guilds for a global board: the fastest solve anywhere is a real fact about the week,
 	// where adding two streaks together would not be.
-	fastest *wordgame.Entry
-	streak  *wordgame.Entry
+	fastest *leaderboard.Entry
+	streak  *leaderboard.Entry
 
 	// guilds is how many corpora went into this. Rendered only for the global board, where
 	// "everybody" is otherwise a claim with no size attached.
@@ -181,9 +181,9 @@ func (s *Service) render(t tally, guildID, viewerID string, sc scope, page int) 
 	// only the rows actually displayed need one: at most eleven per board. A global board makes
 	// that matter MORE rather than less, since it ranks people the viewer's guild has never had
 	// as members, so each of them would fall through to a REST call.
-	wins := wordgame.Rank(t.wins, viewerID, leaderboardRows, page)
-	chat := wordgame.Rank(t.chat, viewerID, leaderboardRows, page)
-	gold := wordgame.Rank(t.gold, viewerID, leaderboardRows, page)
+	wins := leaderboard.Rank(t.wins, viewerID, leaderboardRows, page)
+	chat := leaderboard.Rank(t.chat, viewerID, leaderboardRows, page)
+	gold := leaderboard.Rank(t.gold, viewerID, leaderboardRows, page)
 
 	// Memoized across EVERY board, so somebody on the word-game board and the chat board costs
 	// one lookup rather than two.

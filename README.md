@@ -8,7 +8,8 @@ the server's own voice, badly and on purpose. Built on
   people have said it.
 - Two safety gates: one on what it learns, and one on everything it sends.
 - Nothing it sends can ping anyone.
-- Word games, a wheel and a weekly leaderboard, all as slash commands.
+- Word scrambles, the wheel, quickdraw (a reaction duel with stakes) and a weekly leaderboard,
+  all as slash commands.
 - Writes its own invite permissions and Message Content intent to Discord at boot.
 
 Add it to a server from **https://peregrine.skua.lol**.

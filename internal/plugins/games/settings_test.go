@@ -184,7 +184,7 @@ func TestTheConfigCommandWithNoOptionsReports(t *testing.T) {
 	if len(replies) != 1 {
 		t.Fatalf("responses = %v, want exactly one", replies)
 	}
-	if !strings.Contains(replies[0].content, "interval mode") {
+	if !strings.Contains(replies[0].content, "interval") || !strings.Contains(replies[0].content, "30m") {
 		t.Errorf("the report did not name the mode: %q", replies[0].content)
 	}
 }
@@ -330,5 +330,21 @@ func TestAPreWheelBlobKeepsTheWheelWhereItWas(t *testing.T) {
 	if !restarted.wheelAllowed(testGuild, "c1") || restarted.wheelAllowed(testGuild, "c2") {
 		t.Errorf("an old blob's wheel list = %v, want the scramble's [c1]",
 			restarted.snapshot(testGuild).WheelChannels)
+	}
+}
+
+func TestShortDurationKeepsTheTwoLargestUnits(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		45 * time.Second:             "45s",
+		30 * time.Minute:             "30m",
+		3*time.Hour + 12*time.Minute: "3h 12m",
+		3*time.Hour + 5*time.Second:  "3h",
+		52 * time.Hour:               "2d 4h",
+		90 * time.Second:             "1m 30s",
+		0:                            "0s",
+	} {
+		if got := shortDuration(d); got != want {
+			t.Errorf("shortDuration(%s) = %q, want %q", d, got, want)
+		}
 	}
 }

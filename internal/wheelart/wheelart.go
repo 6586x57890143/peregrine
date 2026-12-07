@@ -22,7 +22,7 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/6586x57890143/peregrine/internal/wheel"
+	"github.com/6586x57890143/skua/game/wheel"
 )
 
 // The strip's geometry, at twice the size Discord shows it, so it stays crisp on a dense

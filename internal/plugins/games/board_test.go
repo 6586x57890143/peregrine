@@ -9,8 +9,8 @@ import (
 	"github.com/6586x57890143/peregrine/internal/discordguard"
 	"github.com/disgoorg/disgo/discord"
 
+	"github.com/6586x57890143/peregrine/internal/leaderboard"
 	"github.com/6586x57890143/peregrine/internal/storage"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
 )
 
 // M32: the paginated local and global board.
@@ -302,7 +302,7 @@ func TestTheGoldColumnAppearsOnlyWhenSomebodyHasGold(t *testing.T) {
 		t.Fatalf("fields %+v", fields)
 	}
 	// Three columns narrow every name, because three 16-rune names side by side wrap.
-	narrow := wordgame.TruncateRunes("user-"+flake(701), nameWidthNarrow)
+	narrow := leaderboard.TruncateRunes("user-"+flake(701), nameWidthNarrow)
 	if !strings.Contains(fields[2].Value, "**"+narrow+"**") || !strings.Contains(fields[2].Value, "5,600") {
 		t.Errorf("gold column:\n%s", fields[2].Value)
 	}

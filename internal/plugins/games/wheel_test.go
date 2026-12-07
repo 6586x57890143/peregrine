@@ -17,12 +17,12 @@ import (
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/dbtest"
 	"github.com/6586x57890143/peregrine/internal/storage"
-	"github.com/6586x57890143/peregrine/internal/wheel"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/skua/game/scramble"
+	"github.com/6586x57890143/skua/game/wheel"
 )
 
 // M35: the wheel through the service, driven by presses and form submits the way Discord
-// delivers them. The engine's rules are pinned in internal/wheel; these tests are about what
+// delivers them. The engine's rules are pinned in skua/game/wheel; these tests are about what
 // reaches the channel, who is told what privately, and where the gold lands.
 
 // steady is a wheel Source that always lands on 600 (wedge 1), never shuffles the seats, and
@@ -69,12 +69,12 @@ func wheelFixture(t *testing.T, wopts wheel.Options, puzzles ...string) *wheelRi
 	if wopts.Rounds == 0 {
 		wopts.Rounds = 1
 	}
-	dict, err := wordgame.LoadDictionary("", wordgame.DictionaryOptions{MinLength: 5, MaxLength: 12})
+	dict, err := scramble.LoadDictionary("", scramble.DictionaryOptions{MinLength: 5, MaxLength: 12})
 	if err != nil {
 		t.Fatal(err)
 	}
 	counter := &fakeCounter{}
-	manager := wordgame.NewManager(dict, nil, counter, wordgame.Options{})
+	manager := scramble.NewManager(dict, nil, counter, scramble.Options{})
 	guard := &fakeGuard{}
 	opts := enabled()
 	opts.Wheel = true
@@ -442,10 +442,10 @@ func TestWheelIsNotRegisteredWhenDisabledOrUnavailable(t *testing.T) {
 		}
 		return false
 	}
-	if defs := definitions(false, false); has(defs, wheelCommandName) || has(defs, walletCommandName) {
+	if defs := definitions(false, false, false); has(defs, wheelCommandName) || has(defs, walletCommandName) {
 		t.Fatal("the wheel's commands were registered with the wheel off")
 	}
-	if defs := definitions(false, true); !has(defs, wheelCommandName) || !has(defs, walletCommandName) || !has(defs, boardCommandName) || !has(defs, configCommandName) {
+	if defs := definitions(false, true, false); !has(defs, wheelCommandName) || !has(defs, walletCommandName) || !has(defs, boardCommandName) || !has(defs, configCommandName) {
 		t.Fatal("the wheel's commands are missing with the wheel on")
 	}
 

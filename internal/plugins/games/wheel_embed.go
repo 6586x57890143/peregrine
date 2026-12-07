@@ -8,9 +8,9 @@ import (
 
 	"github.com/disgoorg/disgo/discord"
 
-	"github.com/6586x57890143/peregrine/internal/wheel"
+	"github.com/6586x57890143/peregrine/internal/leaderboard"
 	"github.com/6586x57890143/peregrine/internal/wheelart"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/skua/game/wheel"
 )
 
 // The wheel's card, M35.
@@ -357,7 +357,7 @@ func name(n, id string) string {
 	if n == "" {
 		n = id
 	}
-	return wordgame.TruncateRunes(n, nameWidth)
+	return leaderboard.TruncateRunes(n, nameWidth)
 }
 
 // eventLine says what the last change did, from the engine's structured events. Structured

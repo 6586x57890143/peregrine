@@ -90,6 +90,9 @@ type Images interface {
 // Games handles guesses and the bang commands.
 type Games interface {
 	Guess(guildID, channelID, messageID, content, authorID, displayName string) bool
+	// Shoot is a message as a quickdraw shot, before the learn gate: a shot is a time, and a
+	// message the corpus refuses still fired.
+	Shoot(channelID, messageID, authorID string)
 	Command(cmd, arg, guildID, channelID string, who games.Requester) bool
 }
 
@@ -418,6 +421,7 @@ type step struct {
 //     short-circuit. Putting them after would answer the command and then also reply to it
 //     and learn it, which is finding 9 with extra steps.
 var steps = []step{
+	{"quickdraw", (*Service).stepQuickdraw},
 	{"learn-gate", (*Service).stepLearnGate},
 	{"activity", (*Service).stepActivity},
 	{"memory", (*Service).stepMemory},
@@ -458,6 +462,14 @@ func (s *Service) mentions(r *reaction) []names.User {
 		r.mentionedSet = true
 	}
 	return r.mentioned
+}
+
+// stepQuickdraw hands every message to quickdraw as a possible shot. Never consumes.
+func (s *Service) stepQuickdraw(r *reaction) bool {
+	if s.games != nil {
+		s.games.Shoot(r.channelID, r.id, r.authorID)
+	}
+	return false
 }
 
 // stepLearnGate drops a message the corpus must not see.

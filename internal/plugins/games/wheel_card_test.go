@@ -6,8 +6,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/6586x57890143/peregrine/internal/wheel"
 	"github.com/6586x57890143/peregrine/internal/wheelart"
+	"github.com/6586x57890143/skua/game/wheel"
 	"github.com/disgoorg/disgo/discord"
 )
 

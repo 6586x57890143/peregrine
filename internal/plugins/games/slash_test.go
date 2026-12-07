@@ -283,7 +283,7 @@ func TestTheRegisteredCommandMatchesWhatTheHandlerReads(t *testing.T) {
 		boardCommandName:  {optScope},
 	}
 
-	defs := slashes(t, definitions(true, false))
+	defs := slashes(t, definitions(true, false, false))
 	if len(defs) != len(want) {
 		t.Fatalf("definitions() returned %d commands, want %d", len(defs), len(want))
 	}
@@ -320,7 +320,7 @@ func TestTheRegisteredCommandMatchesWhatTheHandlerReads(t *testing.T) {
 	}
 	// And the other direction, which a leftover top-level /wheel after M37 would fail: every
 	// registered command, with every game on, is one onInteraction dispatches.
-	for _, def := range slashes(t, definitions(true, true)) {
+	for _, def := range slashes(t, definitions(true, true, false)) {
 		switch def.Name {
 		case commandName, configCommandName, boardCommandName, walletCommandName:
 		default:
@@ -335,7 +335,7 @@ func TestTheRegisteredCommandMatchesWhatTheHandlerReads(t *testing.T) {
 	// With word games off, the two commands that ARE the feature go away and the leaderboard
 	// stays. !leaderboard has never been gated on the flag, because its chat half reads the
 	// stats bucket, which is populated on every message.
-	off := slashes(t, definitions(false, false))
+	off := slashes(t, definitions(false, false, false))
 	if len(off) != 1 || off[0].Name != boardCommandName {
 		t.Errorf("with word games off the registered set is %v, want just /%s",
 			off, boardCommandName)

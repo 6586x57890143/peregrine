@@ -29,10 +29,12 @@ Two voices, and they must not be confused.
 - **Records are embeds**: the leaderboard and the wheel card. The wheel's strip art is a PNG
   served from `PEREGRINE_WHEEL_ASSET_URL`, never uploaded.
 - **Panels are Components V2 containers**, per DESIGN.md, sent through the guard's card
-  methods. A game whose state changes in place is one card edited, never a new post per state.
+  methods: the quickdraw card and `/wordgame-config`. A game whose state changes in place is one
+  card edited, never a new post per state. Quickdraw's draw changes three things at once (the
+  heading, the accent and the fire button's colour), because it is the moment the game is.
 
 ## Art
 
-Peregrine has no art of its own yet beyond the wheel strip. App emoji for the games
-(`qd_*` for Quickdraw) arrive with the games that use them, hash-named and never
-re-uploaded, the way skua's `brand` syncs them.
+Peregrine has no art of its own yet beyond the wheel strip; the quickdraw card is text and
+colour. App emoji, when they come, are hash-named and never re-uploaded, the way skua's `brand`
+syncs them.

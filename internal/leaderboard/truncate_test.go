@@ -1,4 +1,4 @@
-package wordgame
+package leaderboard
 
 import (
 	"testing"
@@ -62,35 +62,5 @@ func TestTruncateRunesNeverSplitsARune(t *testing.T) {
 		if n := utf8.RuneCountInString(got); n > max {
 			t.Errorf("max=%d returned %d runes", max, n)
 		}
-	}
-}
-
-// TestLoadDictionaryUsesEmbedded covers the other M0 fix: the dictionary used to
-// be read from the relative path "wordgames/dictionary.txt" and a failure was
-// log.Fatalf, so the bot only started from the repo root and a missing 64 KB
-// word list took down every unrelated feature with it. An empty path now means
-// the embedded copy, which cannot go missing at runtime.
-func TestLoadDictionaryUsesEmbedded(t *testing.T) {
-	d, err := LoadDictionary("", DictionaryOptions{})
-	if err != nil {
-		t.Fatalf("LoadDictionary(\"\") on the embedded dictionary: %v", err)
-	}
-	if d.Len() == 0 {
-		t.Fatal("embedded dictionary loaded but produced no words")
-	}
-	for _, w := range d.words {
-		if n := utf8.RuneCountInString(w); n < 5 || n > 12 {
-			t.Fatalf("word list contains %q with %d runes, outside the default bounds", w, n)
-		}
-	}
-}
-
-// TestLoadDictionaryMissingFileErrors asserts an explicit override that does not
-// exist reports an error rather than silently leaving the previous list in
-// place. The caller turns this into "word games disabled" plus a warning, never
-// into process exit.
-func TestLoadDictionaryMissingFileErrors(t *testing.T) {
-	if _, err := LoadDictionary("testdata/does-not-exist.txt", DictionaryOptions{}); err == nil {
-		t.Fatal("expected an error for a missing dictionary override, got nil")
 	}
 }

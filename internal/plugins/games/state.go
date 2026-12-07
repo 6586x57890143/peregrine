@@ -3,10 +3,11 @@ package games
 import (
 	"encoding/json"
 	"log"
+	"sync"
 	"time"
 
+	"github.com/6586x57890143/peregrine/internal/leaderboard"
 	"github.com/6586x57890143/peregrine/internal/storage"
-	"github.com/6586x57890143/peregrine/internal/wordgame"
 )
 
 // Per-guild word-game state, M31.
@@ -18,7 +19,12 @@ import (
 // its own guild's corpus, under exactly the keys it used to use, so a corpus carried over from
 // a single-guild deployment reads back unchanged.
 type guildState struct {
-	board *wordgame.Leaderboard
+	// qdOnce loads the guild's quickdraw standings and refunds stale holds, outside s.mu: it
+	// writes, and a write waits on bbolt's single writer. Callers block on it, so nothing holds
+	// an ante in this guild before the refund has run.
+	qdOnce sync.Once
+
+	board *leaderboard.Leaderboard
 	set   settings
 
 	// lastInterval is when interval mode last posted HERE. Per guild because the interval is,
@@ -34,22 +40,31 @@ type guildState struct {
 // which is a corpus read rather than a Discord call: two goroutines racing to create the first
 // board for a guild would otherwise both write one, and the loser's wins would vanish.
 func (s *Service) state(guildID string) (*guildState, error) {
+	st, store, err := s.loadState(guildID)
+	if err != nil {
+		return nil, err
+	}
+	st.qdOnce.Do(func() { s.loadQuickdraw(store, guildID) })
+	return st, nil
+}
+
+func (s *Service) loadState(guildID string) (*guildState, *storage.Store, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if st, ok := s.guilds[guildID]; ok {
-		return st, nil
-	}
 	store, err := s.corpora.For(guildID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if st, ok := s.guilds[guildID]; ok {
+		return st, store, nil
 	}
 
 	st := &guildState{}
 	st.board = s.loadBoard(store, guildID)
 	st.set = s.loadSettings(store, guildID)
 	s.guilds[guildID] = st
-	return st, nil
+	return st, store, nil
 }
 
 // loadBoard reads one guild's leaderboard, or starts a fresh one.
@@ -57,18 +72,18 @@ func (s *Service) state(guildID string) (*guildState, error) {
 // A load failure starts a fresh board rather than failing, but it is the one place this package
 // tolerates data loss reluctantly: a week of wins is not re-derivable from anything, unlike the
 // corpus around it.
-func (s *Service) loadBoard(store *storage.Store, guildID string) *wordgame.Leaderboard {
-	var board *wordgame.Leaderboard
+func (s *Service) loadBoard(store *storage.Store, guildID string) *leaderboard.Leaderboard {
+	var board *leaderboard.Leaderboard
 	if err := store.View(func(r *storage.Reader) error {
 		v, err := r.GetBlob(storage.BlobLeaderboard, "current")
 		if err != nil {
 			return err
 		}
 		if v == nil {
-			board = wordgame.NewLeaderboard(time.Now())
+			board = leaderboard.NewLeaderboard(time.Now())
 			return nil
 		}
-		var loaded wordgame.Leaderboard
+		var loaded leaderboard.Leaderboard
 		if err := json.Unmarshal(v, &loaded); err != nil {
 			return err
 		}
@@ -77,14 +92,14 @@ func (s *Service) loadBoard(store *storage.Store, guildID string) *wordgame.Lead
 	}); err != nil {
 		log.Printf("[WARN] Failed to load the leaderboard for guild %s, starting fresh: %v",
 			guildID, err)
-		return wordgame.NewLeaderboard(time.Now())
+		return leaderboard.NewLeaderboard(time.Now())
 	}
 
 	// A board written before points existed ranks everybody at zero, which would show an empty
 	// leaderboard to a server that has been playing all week. Converting on load is the one
 	// moment the number is knowable and the board is not yet being read.
 	//
-	// Here rather than in internal/wordgame because PointsBase is configuration and that
+	// Here rather than in the scramble engine because PointsBase is configuration and that
 	// package reads none, which is the same reason ScanTopics leaves its filters to health.
 	if converted := board.BackfillPoints(s.opts.PointsBase); converted > 0 {
 		log.Printf("[LEADERBOARD] Converted %d entries from wins to points at %d each in guild "+
@@ -95,7 +110,7 @@ func (s *Service) loadBoard(store *storage.Store, guildID string) *wordgame.Lead
 }
 
 // board is one guild's leaderboard, or nil when its corpus cannot be reached.
-func (s *Service) board(guildID string) *wordgame.Leaderboard {
+func (s *Service) board(guildID string) *leaderboard.Leaderboard {
 	st, err := s.state(guildID)
 	if err != nil {
 		return nil

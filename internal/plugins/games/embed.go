@@ -8,7 +8,7 @@ import (
 
 	"github.com/disgoorg/disgo/discord"
 
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/peregrine/internal/leaderboard"
 )
 
 // The leaderboard's rendering.
@@ -53,7 +53,7 @@ var medals = []string{"🥇", "🥈", "🥉"}
 // answers "where am I in it", which is navigation. A reader who scrolls past this card later
 // has to be able to tell a global board from a local one without pressing anything, because
 // the two rank the same people against different fields.
-func leaderboardEmbed(wins, chat, gold wordgame.Board, nextReset time.Time, footer string,
+func leaderboardEmbed(wins, chat, gold leaderboard.Board, nextReset time.Time, footer string,
 	sc scope, guilds, page, pages int) discord.Embed {
 
 	title := "weekly leaderboard"
@@ -131,7 +131,7 @@ const (
 //
 // unit names what the numbers are, because the two boards count different things and a column
 // of bare integers under one heading invites the reading that they are comparable.
-func renderBoard(b wordgame.Board, unit string, width int) string {
+func renderBoard(b leaderboard.Board, unit string, width int) string {
 	if len(b.Top) == 0 {
 		return "_nobody yet_"
 	}
@@ -169,7 +169,7 @@ func renderBoard(b wordgame.Board, unit string, width int) string {
 // The medals stay for the top three. They are instantly readable and they are the one place on
 // either card where an emoji earns the space it takes; everything below gets a code chip, which
 // is what lines the names up in a proportional font.
-func line(r wordgame.Row, width int) string {
+func line(r leaderboard.Row, width int) string {
 	rank := fmt.Sprintf("`%2d`", r.Rank)
 	if r.Rank >= 1 && r.Rank <= len(medals) {
 		rank = medals[r.Rank-1]
@@ -184,7 +184,7 @@ func line(r wordgame.Row, width int) string {
 	// Runes rather than bytes, because a nickname is full of emoji and accented characters and
 	// byte slicing splits them into a replacement glyph (M0).
 	return fmt.Sprintf("%s **%s**%s%s",
-		rank, wordgame.TruncateRunes(name, width), sep, commas(r.Score))
+		rank, leaderboard.TruncateRunes(name, width), sep, commas(r.Score))
 }
 
 // leaderboardFooter is the one-line summary under both boards.
@@ -193,7 +193,7 @@ func line(r wordgame.Row, width int) string {
 // rather than about a player, and the one third column the card can afford belongs to the
 // wheel's gold. Each part is omitted when it has nothing to say: an empty week says the counts and
 // stops, rather than printing "fastest: nobody".
-func leaderboardFooter(t tally, wins, chat wordgame.Board, names func(string) string) string {
+func leaderboardFooter(t tally, wins, chat leaderboard.Board, names func(string) string) string {
 	parts := []string{fmt.Sprintf("%s playing, %s talking",
 		plural(wins.Players, "player"), plural(chat.Players, "person", "people"))}
 
@@ -202,13 +202,13 @@ func leaderboardFooter(t tally, wins, chat wordgame.Board, names func(string) st
 	// spans several would print a record that is true of one server and shown to all of them.
 	if e := t.fastest; e != nil {
 		parts = append(parts, fmt.Sprintf("fastest %s by %s",
-			seconds(e.FastestMS), wordgame.TruncateRunes(names(e.UserID), 16)))
+			seconds(e.FastestMS), leaderboard.TruncateRunes(names(e.UserID), 16)))
 	}
 	// Only the current winner can be on a streak, and only from two wins up. A line that
 	// appeared after every single game would be noise rather than news.
 	if e := t.streak; e != nil {
 		parts = append(parts, fmt.Sprintf("%s on %d in a row",
-			wordgame.TruncateRunes(names(e.UserID), 16), e.Streak))
+			leaderboard.TruncateRunes(names(e.UserID), 16), e.Streak))
 	}
 	// The same separator the cards use. "this week" is dropped from the counts because the title
 	// already says weekly and the subtext already says when it resets.

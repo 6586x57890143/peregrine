@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/6586x57890143/peregrine/internal/wordgame"
+	"github.com/6586x57890143/skua/game/scramble"
 )
 
 // M29: the run recap, and the ending that used to say nothing.
@@ -54,7 +54,7 @@ func TestARunThatNobodyWonStillSaysSo(t *testing.T) {
 // stopped. That is finding 32's shape on the ending most likely to leave people wondering whether
 // the bot broke: a run that ends badly is exactly when silence reads as a failure.
 func TestARunEndingOnATimeoutStillAnnouncesItself(t *testing.T) {
-	s, guard, _, _ := fixtureDict(t, enabled(), wordgame.Options{
+	s, guard, _, _ := fixtureDict(t, enabled(), scramble.Options{
 		Timeout:     time.Millisecond,
 		AnnounceTTL: 30 * time.Second,
 		GauntletMax: 10,
@@ -83,7 +83,7 @@ func TestARunEndingOnATimeoutStillAnnouncesItself(t *testing.T) {
 // behind after the run it describes has ended is a per-channel map growing with every gauntlet
 // the bot ever runs, which is the leak this repo has shipped twice.
 func TestTheTallyIsTakenRatherThanRead(t *testing.T) {
-	m := wordgame.NewManager(nil, nil, nil, wordgame.Options{})
+	m := scramble.NewManager(nil, nil, nil, scramble.Options{})
 	m.RecordRunWin("c1", "u1", "ann", 4)
 
 	if got := m.TakeRunTally("c1"); len(got) != 1 {
@@ -98,7 +98,7 @@ func TestTheTallyIsTakenRatherThanRead(t *testing.T) {
 // stable. Stability is the requirement rather than the ordering: an unstable order makes two
 // renderings of one result disagree.
 func TestStandingsAreOrderedAndStable(t *testing.T) {
-	m := wordgame.NewManager(nil, nil, nil, wordgame.Options{})
+	m := scramble.NewManager(nil, nil, nil, scramble.Options{})
 	m.RecordRunWin("c1", "b", "bob", 3)
 	m.RecordRunWin("c1", "a", "ann", 3)
 	m.RecordRunWin("c1", "c", "cai", 9)
@@ -119,7 +119,7 @@ func TestStandingsAreOrderedAndStable(t *testing.T) {
 // TestAbandoningARunForgetsItsTally, so a run the guard refused cannot leave standings behind for
 // a recap that will never be printed.
 func TestAbandoningARunForgetsItsTally(t *testing.T) {
-	m := wordgame.NewManager(nil, nil, nil, wordgame.Options{})
+	m := scramble.NewManager(nil, nil, nil, scramble.Options{})
 	m.RecordRunWin("c1", "u1", "ann", 4)
 	m.Abandon("c1")
 
