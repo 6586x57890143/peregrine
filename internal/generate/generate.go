@@ -35,6 +35,7 @@ package generate
 import (
 	"log"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/6586x57890143/peregrine/internal/corpus"
@@ -357,8 +358,8 @@ func (g *Generator) Sentence(req Request) (string, Outcome, error) {
 				break
 			}
 			if i == attempts-1 {
-				log.Printf("[INFO] generation reached only %d words in %d attempts for prompt %q",
-					len(best.Words), attempts, prompt)
+				log.Printf("[INFO] no attempt of %d ended on the sentinel at %d+ words; kept %d words for prompt %q",
+					attempts, g.opts.MinWords, len(best.Words), prompt)
 			}
 		}
 		// The filler this sentence's edges allow, read here because Style runs after the
@@ -394,6 +395,17 @@ func (g *Generator) Sentence(req Request) (string, Outcome, error) {
 	final := strings.Join(best.Words, " ")
 	final = strings.ReplaceAll(final, markov.EndToken, "")
 	final = text.CleanSentence(final, emoji)
+	// The seams were checked against the walked words. Cleaning can change an edge (a
+	// repeated token removed, a shortcode resolved), and filler beside an edge nobody checked
+	// is the unattested join AttestedFiller exists to prevent, so that edge gets none.
+	walked := slices.DeleteFunc(slices.Clone(best.Words), func(w string) bool { return w == markov.EndToken })
+	cleaned := text.Tokenize(final)
+	if !edgeKept(walked, cleaned, true) {
+		fill.Openers = nil
+	}
+	if !edgeKept(walked, cleaned, false) {
+		fill.Closers = nil
+	}
 
 	// The persona post-pass. One mechanism with the in-sampler lexicon bias, rather than
 	// two independent coin flips (finding G6): filler at an edge, from the set the corpus
@@ -642,4 +654,22 @@ func newContext(req Request) steerContext {
 
 	out.names = append(out.names, req.Memory.Names()...)
 	return out
+}
+
+// edgeKept reports whether the two words at one edge of walked survived cleaning unchanged.
+func edgeKept(walked, cleaned []string, front bool) bool {
+	n := 2
+	if len(walked) < n || len(cleaned) < n {
+		return false
+	}
+	a, b := walked[:n], cleaned[:n]
+	if !front {
+		a, b = walked[len(walked)-n:], cleaned[len(cleaned)-n:]
+	}
+	for i := range n {
+		if !strings.EqualFold(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }

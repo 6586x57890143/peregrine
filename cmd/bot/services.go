@@ -67,7 +67,7 @@ func registerServices(
 	if len(cfg.LearnChannels) == 0 {
 		log.Warn("PEREGRINE_LEARN_CHANNELS is empty: a server learns nothing until an admin picks channels with /peregrine-config")
 	}
-	learned := channels.NewLearning(corpora, channels.NewLearned(cfg.LearnChannels))
+	learned := channels.NewLearning(corpora, channels.NewLearned(cfg.LearnChannels), client.Caches)
 	resolver := channels.FromCache(client.Caches, learned)
 
 	// The corpus writer. One per process, and the only way anything enters the corpus.

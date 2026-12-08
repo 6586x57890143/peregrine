@@ -51,6 +51,8 @@ func (s *Service) handleLearnConfig(i *discordguard.Interaction) {
 // unticking it.
 func (s *Service) handleLearnSelect(i *discordguard.Interaction) {
 	if i.CustomID != learnSelect || s.opts.Learning == nil {
+		// A stale panel from another build. Answered, as every exit is.
+		s.guard.Respond(i, "✗ that panel is out of date: run /"+learnCommandName+" again", true)
 		return
 	}
 	if !s.Authorized(interactionRequester(i)) {

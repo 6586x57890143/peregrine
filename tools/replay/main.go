@@ -73,11 +73,15 @@ func run(db, dir string, n int, seed uint64, cpu, weights string, quiet, misses 
 	}
 	if weights != "" {
 		w := markov.DefaultWeights()
-		raw, err := os.ReadFile(weights)
+		f, err := os.Open(weights)
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(raw, &w); err != nil {
+		dec := json.NewDecoder(f)
+		dec.DisallowUnknownFields() // a misspelt weight would silently replay the defaults
+		err = dec.Decode(&w)
+		_ = f.Close()
+		if err != nil {
 			return fmt.Errorf("%s: %w", weights, err)
 		}
 		opts.Weights = &w
@@ -160,6 +164,9 @@ func run(db, dir string, n int, seed uint64, cpu, weights string, quiet, misses 
 	fmt.Println(div)
 	fmt.Println(walks)
 
+	if len(took) == 0 {
+		return nil
+	}
 	slices.Sort(took)
 	pct := func(p float64) time.Duration { return took[int(p*float64(len(took)-1))] }
 	fmt.Printf("%d replies: p50 %v  p90 %v  max %v\n", len(took),

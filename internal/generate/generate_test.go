@@ -486,3 +486,19 @@ func TestEmotesAreScopedToTheGuildAnswered(t *testing.T) {
 		t.Fatalf("emotes scoped to %q, want g1", got)
 	}
 }
+
+// TestFillerOnlyBesideAnEdgeCleaningKept: the seams were checked on the walked words, so an
+// edge that cleaning changed must not get filler.
+func TestFillerOnlyBesideAnEdgeCleaningKept(t *testing.T) {
+	walked := []string{"lol", "lol", "the", "bird", "is", "back"}
+	cleaned := []string{"lol", "the", "bird", "is", "back"}
+	if edgeKept(walked, cleaned, true) {
+		t.Error("the front changed (a repeat removed) but was reported kept")
+	}
+	if !edgeKept(walked, cleaned, false) {
+		t.Error("the back is untouched but was reported changed")
+	}
+	if edgeKept([]string{"one"}, []string{"one"}, false) {
+		t.Error("an edge shorter than a seam was reported kept")
+	}
+}
