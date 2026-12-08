@@ -105,7 +105,7 @@ type fakeGames struct {
 	consume    bool
 }
 
-func (g *fakeGames) Shoot(string, string, string) { g.shots++ }
+func (g *fakeGames) Shoot(string, string, string, string) { g.shots++ }
 
 func (g *fakeGames) Guess(string, string, string, string, string, string) bool {
 	g.guesses++

@@ -9,6 +9,13 @@ state, not a history (that is git log).
 
 ## Last change
 
+**Quickdraw starts itself and plays for gold.** A busy channel (the word game's activity
+threshold and trigger chance) now gets a free house round with a 50 gold purse for the winner,
+at most one per channel per 20 minutes (`PEREGRINE_QUICKDRAW_AUTO`, `_PURSE`, `_COOLDOWN`). A
+`/game quickdraw` with no stake antes 10 (`PEREGRINE_QUICKDRAW_STAKE`), or plays for the record
+when the host cannot cover it. House rounds are `OpenHouse` in `skua/game` `game/v0.2.0`. The
+purse is the first gold minted on a timer: watch wallets for inflation after a week.
+
 **Markov, measured, and a per-server learn list.** On the main guild's snapshot (2026-12-06),
 five seeds of 400 prompts each:
 
@@ -79,7 +86,7 @@ it: the invite and the Message Content intent are synced from code at boot (`cor
 3. **Each server picks its learn channels** with `/peregrine-config`; until then the stopgap env
    list applies, and the new server (created 2026-11-26) has learned almost nothing.
 4. **`tools/replay` covers one guild.** The second guild's corpus has not been replayed.
-5. **Unverified live:** `/peregrine-config` (the select saving, the panel repainting), and a quickdraw round with two accounts (a false start, a fair win, a bounty
+5. **Unverified live:** `/peregrine-config` (the select saving, the panel repainting), and a house round opening in a busy channel, a quickdraw round with two accounts (a false start, a fair win, a bounty
    claim, wallets after a restart). **After the port:** a chat reply and learn, ingest resuming, a scramble round,
    leaderboard paging, and REST calls per minute (names must not fall back to `GetMember` on the
    hot path). **Unverified live before it:** a full wheel match with two accounts, a stale press refused privately, a

@@ -166,6 +166,18 @@ type Options struct {
 
 	// Quickdraw turns on /game quickdraw.
 	Quickdraw bool
+	// QuickdrawStake is the ante when /game quickdraw names none (lowered to 0 for a host
+	// who cannot cover it, so the command never refuses for a default nobody chose).
+	QuickdrawStake int64
+	// QuickdrawAuto opens free house rounds in busy channels, with QuickdrawPurse for the
+	// winner, at most one per channel per QuickdrawCooldown. Busy is the scramble's
+	// definition: ActivityThreshold messages in ActivityWindow, then TriggerChance a message.
+	QuickdrawAuto     bool
+	QuickdrawPurse    int64
+	QuickdrawCooldown time.Duration
+	ActivityWindow    time.Duration
+	ActivityThreshold int
+	TriggerChance     float64
 }
 
 // Service is the feature.
@@ -218,6 +230,7 @@ type Service struct {
 	qdCards  map[uint64]string
 	qdNames  map[uint64]map[uint64]string
 	qdSteady map[uint64]time.Time // when Discord stamped each round's steady edit
+	qdAuto   map[uint64]time.Time // when each channel last had a house round; pruned as it grows
 }
 
 // New builds the service.
@@ -234,6 +247,7 @@ func New(corpora *storage.Set, guard Guard, manager *scramble.Manager, wheels *w
 		qdCards:         map[uint64]string{},
 		qdNames:         map[uint64]map[uint64]string{},
 		qdSteady:        map[uint64]time.Time{},
+		qdAuto:          map[uint64]time.Time{},
 	}
 }
 

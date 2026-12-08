@@ -237,17 +237,22 @@ type Config struct {
 	EnableWheel bool // PEREGRINE_ENABLE_WHEEL
 	// Quickdraw: a reaction duel somebody opens with /game quickdraw. On by default for the
 	// wheel's reason.
-	EnableQuickdraw  bool          // PEREGRINE_ENABLE_QUICKDRAW
-	WheelPuzzles     string        // PEREGRINE_WHEEL_PUZZLES
-	WheelLobby       time.Duration // PEREGRINE_WHEEL_LOBBY
-	WheelMinPlayers  int           // PEREGRINE_WHEEL_MIN_PLAYERS
-	WheelMaxPlayers  int           // PEREGRINE_WHEEL_MAX_PLAYERS
-	WheelRounds      int           // PEREGRINE_WHEEL_ROUNDS
-	WheelTurnTimeout time.Duration // PEREGRINE_WHEEL_TURN_TIMEOUT
-	WheelIdleStrikes int           // PEREGRINE_WHEEL_IDLE_STRIKES
-	WheelMaxDuration time.Duration // PEREGRINE_WHEEL_MAX_DURATION
-	WheelRepostAfter int           // PEREGRINE_WHEEL_REPOST_AFTER
-	WheelAssetURL    string        // PEREGRINE_WHEEL_ASSET_URL
+	EnableQuickdraw bool // PEREGRINE_ENABLE_QUICKDRAW
+	// The default ante for /game quickdraw, and the free house rounds busy channels get.
+	QuickdrawStake    int           // PEREGRINE_QUICKDRAW_STAKE
+	QuickdrawAuto     bool          // PEREGRINE_QUICKDRAW_AUTO
+	QuickdrawPurse    int           // PEREGRINE_QUICKDRAW_PURSE
+	QuickdrawCooldown time.Duration // PEREGRINE_QUICKDRAW_COOLDOWN
+	WheelPuzzles      string        // PEREGRINE_WHEEL_PUZZLES
+	WheelLobby        time.Duration // PEREGRINE_WHEEL_LOBBY
+	WheelMinPlayers   int           // PEREGRINE_WHEEL_MIN_PLAYERS
+	WheelMaxPlayers   int           // PEREGRINE_WHEEL_MAX_PLAYERS
+	WheelRounds       int           // PEREGRINE_WHEEL_ROUNDS
+	WheelTurnTimeout  time.Duration // PEREGRINE_WHEEL_TURN_TIMEOUT
+	WheelIdleStrikes  int           // PEREGRINE_WHEEL_IDLE_STRIKES
+	WheelMaxDuration  time.Duration // PEREGRINE_WHEEL_MAX_DURATION
+	WheelRepostAfter  int           // PEREGRINE_WHEEL_REPOST_AFTER
+	WheelAssetURL     string        // PEREGRINE_WHEEL_ASSET_URL
 
 	// Corpus snapshots. Off by default, because there is no safe guess for a path and
 	// writing megabytes somewhere the operator did not choose is worse than not backing up.
@@ -585,8 +590,14 @@ func Load() (*Config, error) {
 
 		EnableWheel:     l.boolVal("PEREGRINE_ENABLE_WHEEL", true),
 		EnableQuickdraw: l.boolVal("PEREGRINE_ENABLE_QUICKDRAW", true),
-		WheelPuzzles:    l.str("PEREGRINE_WHEEL_PUZZLES", ""),
-		WheelLobby:      l.dur("PEREGRINE_WHEEL_LOBBY", time.Minute, 15*time.Second, 10*time.Minute),
+		// Bounded by the engine's MaxStake. The purse is minted gold, so the cooldown is what
+		// keeps it from inflating wallets: one house round per channel per cooldown.
+		QuickdrawStake:    l.intVal("PEREGRINE_QUICKDRAW_STAKE", 10, 0, 1000),
+		QuickdrawAuto:     l.boolVal("PEREGRINE_QUICKDRAW_AUTO", true),
+		QuickdrawPurse:    l.intVal("PEREGRINE_QUICKDRAW_PURSE", 50, 0, 1000),
+		QuickdrawCooldown: l.dur("PEREGRINE_QUICKDRAW_COOLDOWN", 20*time.Minute, time.Minute, 24*time.Hour),
+		WheelPuzzles:      l.str("PEREGRINE_WHEEL_PUZZLES", ""),
+		WheelLobby:        l.dur("PEREGRINE_WHEEL_LOBBY", time.Minute, 15*time.Second, 10*time.Minute),
 		// One by default, so a single person can play: a lobby that needs a second player in a
 		// quiet channel is a game that mostly does not start. Set two to stop solo play.
 		WheelMinPlayers: l.intVal("PEREGRINE_WHEEL_MIN_PLAYERS", 1, 1, 10),

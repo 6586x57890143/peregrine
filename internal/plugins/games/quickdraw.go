@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -257,6 +258,14 @@ func (s *Service) handleQuickdraw(i *discordguard.Interaction) {
 	}
 
 	stake := int64(i.Options[optStake].Int)
+	if _, named := i.Options[optStake]; !named {
+		// The server's default ante, so a round is for something unless somebody says
+		// otherwise; a host who cannot cover it plays for the record instead of being refused.
+		stake = s.opts.QuickdrawStake
+		if s.balance(i.GuildID, user) < stake {
+			stake = 0
+		}
+	}
 	v, err := s.draws.Open(guild, ch, user, stake, time.Now())
 	switch {
 	case errors.Is(err, quickdraw.ErrBusy):
@@ -386,8 +395,86 @@ func (s *Service) handleQuickdrawButton(i *discordguard.Interaction) {
 
 // Shoot is chat's way in: every guild message, before the learn gate, because a shot is a
 // timestamp and not something to learn, and "say anything" includes what the corpus refuses.
-func (s *Service) Shoot(channelID, messageID, authorID string) {
+// A message in a busy channel with no round may also open a house round.
+func (s *Service) Shoot(guildID, channelID, messageID, authorID string) {
 	s.shootByMessage(channelID, messageID, authorID)
+	s.maybeHouseRound(guildID, channelID, time.Now())
+}
+
+// maybeHouseRound opens a free round with a purse when a channel has earned one. The purse is
+// minted gold, so the cooldown is what bounds it: one per channel per QuickdrawCooldown.
+func (s *Service) maybeHouseRound(guildID, channelID string, now time.Time) {
+	if !s.quickdrawOn() || !s.opts.QuickdrawAuto || s.counter == nil || !s.allowed(guildID, channelID) {
+		return
+	}
+	guild, err1 := strconv.ParseUint(guildID, 10, 64)
+	ch, err2 := strconv.ParseUint(channelID, 10, 64)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	if _, r := s.draws.Channel(ch); r != nil {
+		return
+	}
+	s.mu.Lock()
+	last, seen := s.qdAuto[ch]
+	cooling := seen && now.Sub(last) < s.opts.QuickdrawCooldown
+	s.mu.Unlock()
+	// The counter is another package's lock, asked outside ours (the scramble's rule).
+	if cooling || s.counter.Count(channelID, s.opts.ActivityWindow) < s.opts.ActivityThreshold ||
+		rand.Float64() >= s.opts.TriggerChance {
+		return
+	}
+	s.mu.Lock()
+	if last, seen := s.qdAuto[ch]; seen && now.Sub(last) < s.opts.QuickdrawCooldown {
+		s.mu.Unlock()
+		return // another message won the race
+	}
+	if len(s.qdAuto) >= qdAutoMax {
+		for c, t := range s.qdAuto {
+			if now.Sub(t) >= s.opts.QuickdrawCooldown {
+				delete(s.qdAuto, c)
+			}
+		}
+	}
+	s.qdAuto[ch] = now
+	s.mu.Unlock()
+
+	if _, err := s.state(guildID); err != nil {
+		log.Printf("[QUICKDRAW] No house round in %s: %v", channelID, err)
+		return
+	}
+	v, err := s.draws.OpenHouse(guild, ch, 0, s.opts.QuickdrawPurse, now)
+	if err != nil {
+		return // a round opened in between, or too many are running
+	}
+	msg, ok := s.guard.SendCard(channelID, s.qdCard(ch, v.Round)...)
+	if !ok {
+		s.draws.Abort(ch) // nothing was held, so nothing to pay back
+		return
+	}
+	s.mu.Lock()
+	s.qdCards[ch] = msg.ID.String()
+	s.mu.Unlock()
+	log.Printf("[QUICKDRAW] Opened a house round in %s for %d gold.", channelID, s.opts.QuickdrawPurse)
+}
+
+// qdAutoMax is when qdAuto is pruned of channels past their cooldown. Channels come from the
+// allowlist and Discord's own events, so it stays near the number of channels games run in.
+const qdAutoMax = 256
+
+// balance is user's wallet, read now and never cached; 0 when it cannot be read.
+func (s *Service) balance(guildID string, user uint64) int64 {
+	store, err := s.corpora.For(guildID)
+	if err != nil {
+		return 0
+	}
+	var gold int
+	_ = store.View(func(r *storage.Reader) error {
+		wallet, err := readWallet(r)
+		gold = wallet[strconv.FormatUint(user, 10)]
+		return err
+	})
+	return int64(gold)
 }
 
 // shootByMessage is any message in a channel whose round is past its lobby: a shot at the time
@@ -625,18 +712,18 @@ func (s *Service) qdCard(ch uint64, r quickdraw.Round) []discord.LayoutComponent
 
 	switch r.Phase {
 	case quickdraw.Lobby:
-		sub = fmt.Sprintf("-# %s · closes <t:%d:R>", stakeLine(r.Stake), r.LobbyEnds.Unix())
+		sub = fmt.Sprintf("-# %s · closes <t:%d:R>", stakeLine(r.Stake, r.Purse), r.LobbyEnds.Unix())
 		body = append(body, discord.NewTextDisplay(readout(lobbyFacts(r, st, names, s.draws.Rules().BountyPer))),
 			discord.NewTextDisplay("-# when it says draw, hit fire or say anything; too early and you're out"))
 		button = discord.NewPrimaryButton("join", qdJoin)
 	case quickdraw.Steady, quickdraw.Drawing:
 		accent = accentWarn
-		sub = fmt.Sprintf("-# %s · %d in", stakeLine(r.Stake), len(r.Players))
+		sub = fmt.Sprintf("-# %s · %d in", stakeLine(r.Stake, r.Purse), len(r.Players))
 		body = append(body, discord.NewTextDisplay("# steady"))
 		button = discord.NewSecondaryButton("fire", qdFire)
 	default: // Live: the draw.
 		accent = accentOK
-		sub = fmt.Sprintf("-# %s · %d in", stakeLine(r.Stake), len(r.Players))
+		sub = fmt.Sprintf("-# %s · %d in", stakeLine(r.Stake, r.Purse), len(r.Players))
 		body = append(body, discord.NewTextDisplay("# draw"))
 		button = discord.NewSuccessButton("fire", qdFire)
 	}
@@ -677,6 +764,9 @@ func (s *Service) qdResult(v quickdraw.Verdict, names map[uint64]string) []disco
 		}
 		if v.Jackpot > 0 {
 			facts = append(facts, [2]string{"jackpot", commas(int(v.Jackpot))})
+		}
+		if v.Purse > 0 {
+			facts = append(facts, [2]string{"purse", commas(int(v.Purse))})
 		}
 		if v.Bounty > 0 {
 			facts = append(facts, [2]string{"bounty", commas(int(v.Bounty))})
@@ -721,11 +811,18 @@ func phaseWord(p quickdraw.Phase) string {
 	}
 }
 
-func stakeLine(stake int64) string {
+func stakeLine(stake, purse int64) string {
+	line := commas(int(stake)) + " gold each"
 	if stake == 0 {
-		return "for the record"
+		line = "for the record"
+		if purse > 0 {
+			line = "free to join"
+		}
 	}
-	return commas(int(stake)) + " gold each"
+	if purse > 0 {
+		line += " · " + commas(int(purse)) + " gold to the winner"
+	}
+	return line
 }
 
 func lobbyFacts(r quickdraw.Round, st quickdraw.State, names map[uint64]string, bountyPer int64) [][2]string {
@@ -735,9 +832,13 @@ func lobbyFacts(r quickdraw.Round, st quickdraw.State, names map[uint64]string, 
 			in = append(in, n)
 		}
 	}
-	facts := [][2]string{{"in", strings.Join(in, ", ")}}
-	if r.Stake > 0 {
-		facts = append(facts, [2]string{"pot", commas(int(r.Stake) * len(r.Players))})
+	who := strings.Join(in, ", ")
+	if who == "" {
+		who = "nobody yet"
+	}
+	facts := [][2]string{{"in", who}}
+	if pot := int(r.Stake)*len(r.Players) + int(r.Purse); pot > 0 {
+		facts = append(facts, [2]string{"pot", commas(pot)})
 	}
 	if st.Jackpot > 0 {
 		facts = append(facts, [2]string{"jackpot", commas(int(st.Jackpot))})
