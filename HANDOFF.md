@@ -11,7 +11,9 @@ state, not a history (that is git log).
 
 **Quickdraw starts itself and plays for gold.** A busy channel (the word game's activity
 threshold and trigger chance) now gets a free house round with a 50 gold purse for the winner,
-at most one per channel per 20 minutes (`PEREGRINE_QUICKDRAW_AUTO`, `_PURSE`, `_COOLDOWN`). A
+at most one per server per 20 minutes, counted from any round ending (`PEREGRINE_QUICKDRAW_AUTO`,
+`_PURSE`, `_COOLDOWN`). Not done: skipping a channel with a live scramble (the scramble manager
+exposes no per-channel check; a skua change). A
 `/game quickdraw` with no stake antes 10 (`PEREGRINE_QUICKDRAW_STAKE`), or plays for the record
 when the host cannot cover it. House rounds are `OpenHouse` in `skua/game` `game/v0.2.0`. The
 purse is the first gold minted on a timer: watch wallets for inflation after a week.

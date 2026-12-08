@@ -92,7 +92,10 @@ type Games interface {
 	Guess(guildID, channelID, messageID, content, authorID, displayName string) bool
 	// Shoot is a message as a quickdraw shot, before the learn gate: a shot is a time, and a
 	// message the corpus refuses still fired.
-	Shoot(guildID, channelID, messageID, authorID string)
+	Shoot(channelID, messageID, authorID string)
+	// HouseRound may open a free quickdraw round in a busy channel: it can store and post, so
+	// it runs after the learn gate, where a refused message is not another roll at new gold.
+	HouseRound(guildID, channelID string)
 	Command(cmd, arg, guildID, channelID string, who games.Requester) bool
 }
 
@@ -467,7 +470,7 @@ func (s *Service) mentions(r *reaction) []names.User {
 // stepQuickdraw hands every message to quickdraw as a possible shot. Never consumes.
 func (s *Service) stepQuickdraw(r *reaction) bool {
 	if s.games != nil {
-		s.games.Shoot(r.guildID, r.channelID, r.id, r.authorID)
+		s.games.Shoot(r.channelID, r.id, r.authorID)
 	}
 	return false
 }
@@ -544,6 +547,7 @@ func (s *Service) stepWordGame(r *reaction) bool {
 		name = *r.m.Member.Nick
 	}
 	s.games.Guess(r.guildID, r.channelID, r.id, r.m.Content, r.authorID, name)
+	s.games.HouseRound(r.guildID, r.channelID)
 	return false
 }
 

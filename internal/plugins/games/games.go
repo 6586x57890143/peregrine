@@ -230,7 +230,7 @@ type Service struct {
 	qdCards  map[uint64]string
 	qdNames  map[uint64]map[uint64]string
 	qdSteady map[uint64]time.Time // when Discord stamped each round's steady edit
-	qdAuto   map[uint64]time.Time // when each channel last had a house round; pruned as it grows
+	qdAuto   map[uint64]time.Time // by guild: the last house round or round end, for the cooldown
 }
 
 // New builds the service.

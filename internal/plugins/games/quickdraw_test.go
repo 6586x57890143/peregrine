@@ -267,7 +267,7 @@ func TestAMessageIsAShot(t *testing.T) {
 	r.open(alice, 0)
 	r.press(bob, qdJoin, time.Now())
 	stamp := r.draw()
-	r.s.Shoot(testGuild, qdChan, snowflake.New(stamp.Add(250*time.Millisecond)).String(), bob)
+	r.s.Shoot(qdChan, snowflake.New(stamp.Add(250*time.Millisecond)).String(), bob)
 	r.settle()
 	if c := r.g.lastCard(); !strings.Contains(c.text, "wins") || !strings.Contains(c.text, "250 ms") {
 		t.Errorf("a message shot did not win: %+v", c)
@@ -421,11 +421,11 @@ func TestAMessageFromTheLobbyIsNotAFalseStart(t *testing.T) {
 	r.press(bob, qdJoin, time.Now())
 	stamp := r.draw()
 	steady := stamp.Add(-3 * time.Second)
-	r.s.Shoot(testGuild, qdChan, snowflake.New(steady.Add(-50*time.Millisecond)).String(), bob)
+	r.s.Shoot(qdChan, snowflake.New(steady.Add(-50*time.Millisecond)).String(), bob)
 	if _, round := r.s.draws.Channel(r.ch); round == nil || round.Players[1].Out {
 		t.Fatalf("a lobby message put bob out: %+v", round)
 	}
-	r.s.Shoot(testGuild, qdChan, snowflake.New(stamp.Add(90*time.Millisecond)).String(), bob)
+	r.s.Shoot(qdChan, snowflake.New(stamp.Add(90*time.Millisecond)).String(), bob)
 	r.settle()
 	if w := r.wallet(); w[bob] != 600 {
 		t.Errorf("bob should have won the pot: %v", w)
@@ -452,7 +452,7 @@ func houseRig(t *testing.T, traffic int) *qdRig {
 func TestABusyChannelGetsAHouseRoundThatPaysItsPurse(t *testing.T) {
 	r := houseRig(t, 5)
 	r.opened = time.Now()
-	r.s.Shoot(testGuild, qdChan, snowflake.New(time.Now()).String(), alice)
+	r.s.HouseRound(testGuild, qdChan)
 	c := r.g.lastCard()
 	if c.op != "send" || !strings.Contains(c.text, "free to join") || !strings.Contains(c.text, "50 gold to the winner") ||
 		!strings.Contains(c.text, "nobody yet") {
@@ -474,7 +474,7 @@ func TestABusyChannelGetsAHouseRoundThatPaysItsPurse(t *testing.T) {
 	}
 
 	sent := len(r.g.cards)
-	r.s.Shoot(testGuild, qdChan, snowflake.New(time.Now()).String(), alice)
+	r.s.HouseRound(testGuild, qdChan)
 	if len(r.g.cards) != sent {
 		t.Error("a second house round opened inside the cooldown")
 	}
@@ -482,7 +482,7 @@ func TestABusyChannelGetsAHouseRoundThatPaysItsPurse(t *testing.T) {
 
 func TestAQuietChannelGetsNoHouseRound(t *testing.T) {
 	r := houseRig(t, 4)
-	r.s.Shoot(testGuild, qdChan, snowflake.New(time.Now()).String(), alice)
+	r.s.HouseRound(testGuild, qdChan)
 	if len(r.g.cards) != 0 {
 		t.Errorf("a channel under the threshold got a round: %+v", r.g.cards)
 	}
@@ -509,5 +509,36 @@ func TestNoStakeNamedIsTheDefaultAnte(t *testing.T) {
 	r.s.route(i)
 	if _, round := r.s.draws.Channel(r.ch); round == nil || round.Stake != 0 {
 		t.Fatalf("a host short of the default got %+v, want a round for the record", round)
+	}
+}
+
+// A round the engine has ended but qdFinish has not cleared still owns its card: a house round
+// opened then would have its card taken and never be ticked again.
+func TestNoHouseRoundWhileTheLastCardIsUp(t *testing.T) {
+	r := houseRig(t, 5)
+	r.s.mu.Lock()
+	r.s.qdCards[r.ch] = "77"
+	r.s.mu.Unlock()
+	r.s.HouseRound(testGuild, qdChan)
+	if len(r.g.cards) != 0 {
+		t.Errorf("a house round opened over a card still being paid: %+v", r.g.cards)
+	}
+}
+
+// Any round ending restarts the house cooldown, so a house lobby never lands under the result
+// card of the round before it; and the cooldown is the guild's, so a second busy channel does
+// not mint a second purse.
+func TestAnyRoundEndingRestartsTheGuildsCooldown(t *testing.T) {
+	r := houseRig(t, 5)
+	r.open(alice, 0)
+	r.press(bob, qdJoin, time.Now())
+	stamp := r.draw()
+	r.press(alice, qdFire, stamp.Add(100*time.Millisecond))
+	r.settle()
+	sent := len(r.g.cards)
+	r.s.HouseRound(testGuild, qdChan)
+	r.s.HouseRound(testGuild, flake(901))
+	if len(r.g.cards) != sent {
+		t.Error("a house round opened straight after a round ended")
 	}
 }

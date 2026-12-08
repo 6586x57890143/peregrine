@@ -591,7 +591,7 @@ func Load() (*Config, error) {
 		EnableWheel:     l.boolVal("PEREGRINE_ENABLE_WHEEL", true),
 		EnableQuickdraw: l.boolVal("PEREGRINE_ENABLE_QUICKDRAW", true),
 		// Bounded by the engine's MaxStake. The purse is minted gold, so the cooldown is what
-		// keeps it from inflating wallets: one house round per channel per cooldown.
+		// keeps it from inflating wallets: one house round per server per cooldown.
 		QuickdrawStake:    l.intVal("PEREGRINE_QUICKDRAW_STAKE", 10, 0, 1000),
 		QuickdrawAuto:     l.boolVal("PEREGRINE_QUICKDRAW_AUTO", true),
 		QuickdrawPurse:    l.intVal("PEREGRINE_QUICKDRAW_PURSE", 50, 0, 1000),

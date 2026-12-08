@@ -347,9 +347,10 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   outlive the process) and on shutdown, and cleared per player at settle, with credits, standings
   and weekly gold in one transaction. Weekly gold counts what a round earned, not the winner's own
   ante. Runs where the scramble may. A busy channel (the scramble's threshold and chance) gets a
-  free house round (`OpenHouse`) whose purse is minted gold, so `PEREGRINE_QUICKDRAW_COOLDOWN`
-  per channel is what bounds it. No stake named is `PEREGRINE_QUICKDRAW_STAKE`, lowered to 0 for
-  a host who cannot cover it.
+  free house round (`OpenHouse`, rolled after the learn gate) whose purse is minted gold, so
+  `PEREGRINE_QUICKDRAW_COOLDOWN` per GUILD, restarted by any round ending, is what bounds it.
+  No round opens while a channel's last card is up (qdFinish has not cleared it). No stake named
+  is `PEREGRINE_QUICKDRAW_STAKE`, falling back to 0 at the hold for a host who cannot cover it.
 - Wheel: a `Result` is returned exactly once; engine errors change nothing and every one has a row
   in `wheelRefusals`; every action carries the Turn token; wrong solve text is never stored. Gold
   goes to board and wallet in one transaction; the wallet is never cached. Board tiles are each

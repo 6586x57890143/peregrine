@@ -257,14 +257,22 @@ func (s *Service) handleQuickdraw(i *discordguard.Interaction) {
 		return
 	}
 
+	// A card still up is a round that ended and is still being paid; a new one now would
+	// take its card.
+	s.mu.Lock()
+	_, carded := s.qdCards[ch]
+	s.mu.Unlock()
+	if carded {
+		s.guard.Respond(i, "a round is already running here", true)
+		return
+	}
+
 	stake := int64(i.Options[optStake].Int)
-	if _, named := i.Options[optStake]; !named {
+	_, named := i.Options[optStake]
+	if !named {
 		// The server's default ante, so a round is for something unless somebody says
-		// otherwise; a host who cannot cover it plays for the record instead of being refused.
+		// otherwise.
 		stake = s.opts.QuickdrawStake
-		if s.balance(i.GuildID, user) < stake {
-			stake = 0
-		}
 	}
 	v, err := s.draws.Open(guild, ch, user, stake, time.Now())
 	switch {
@@ -280,8 +288,16 @@ func (s *Service) handleQuickdraw(i *discordguard.Interaction) {
 	}
 	if err := s.escrow(i.GuildID, ch, user, v.Debit); err != nil {
 		s.draws.Leave(ch, user)
-		s.refuseStake(i, err, v.Debit)
-		return
+		if named || !errors.Is(err, errBroke) {
+			s.refuseStake(i, err, v.Debit)
+			return
+		}
+		// Short of a default nobody chose: play for the record rather than refuse. Tried
+		// at the hold itself, so no wallet read can go stale in between.
+		if v, err = s.draws.Open(guild, ch, user, 0, time.Now()); err != nil {
+			s.guard.Respond(i, "a round is already running here", true)
+			return
+		}
 	}
 	s.qdName(ch, user, name)
 
@@ -395,15 +411,17 @@ func (s *Service) handleQuickdrawButton(i *discordguard.Interaction) {
 
 // Shoot is chat's way in: every guild message, before the learn gate, because a shot is a
 // timestamp and not something to learn, and "say anything" includes what the corpus refuses.
-// A message in a busy channel with no round may also open a house round.
-func (s *Service) Shoot(guildID, channelID, messageID, authorID string) {
+func (s *Service) Shoot(channelID, messageID, authorID string) {
 	s.shootByMessage(channelID, messageID, authorID)
-	s.maybeHouseRound(guildID, channelID, time.Now())
 }
 
-// maybeHouseRound opens a free round with a purse when a channel has earned one. The purse is
-// minted gold, so the cooldown is what bounds it: one per channel per QuickdrawCooldown.
-func (s *Service) maybeHouseRound(guildID, channelID string, now time.Time) {
+// HouseRound opens a free round with a purse when a channel has earned one. Chat calls it after
+// the learn gate, so a refused message (spam) is not another roll at minted gold.
+//
+// The purse is minted, so the cooldown is per GUILD, not per channel (busy channels must not
+// multiply it), and any round ending restarts it (qdFinish), so a house lobby never lands
+// under the result card of the round before it.
+func (s *Service) HouseRound(guildID, channelID string) {
 	if !s.quickdrawOn() || !s.opts.QuickdrawAuto || s.counter == nil || !s.allowed(guildID, channelID) {
 		return
 	}
@@ -415,37 +433,56 @@ func (s *Service) maybeHouseRound(guildID, channelID string, now time.Time) {
 	if _, r := s.draws.Channel(ch); r != nil {
 		return
 	}
+	if s.wheels != nil {
+		if _, live := s.wheels.Snapshot(channelID); live {
+			return // the wheel's card owns the channel
+		}
+	}
+	now := time.Now()
+	// A card still up is a round the engine has ended and qdFinish has not cleared yet:
+	// opening now would hand it the new round's card.
+	blocked := func() bool {
+		_, carded := s.qdCards[ch]
+		last, seen := s.qdAuto[guild]
+		return carded || seen && now.Sub(last) < s.opts.QuickdrawCooldown
+	}
 	s.mu.Lock()
-	last, seen := s.qdAuto[ch]
-	cooling := seen && now.Sub(last) < s.opts.QuickdrawCooldown
+	no := blocked()
 	s.mu.Unlock()
 	// The counter is another package's lock, asked outside ours (the scramble's rule).
-	if cooling || s.counter.Count(channelID, s.opts.ActivityWindow) < s.opts.ActivityThreshold ||
+	if no || s.counter.Count(channelID, s.opts.ActivityWindow) < s.opts.ActivityThreshold ||
 		rand.Float64() >= s.opts.TriggerChance {
 		return
 	}
 	s.mu.Lock()
-	if last, seen := s.qdAuto[ch]; seen && now.Sub(last) < s.opts.QuickdrawCooldown {
+	if blocked() {
 		s.mu.Unlock()
 		return // another message won the race
 	}
-	if len(s.qdAuto) >= qdAutoMax {
-		for c, t := range s.qdAuto {
-			if now.Sub(t) >= s.opts.QuickdrawCooldown {
-				delete(s.qdAuto, c)
-			}
-		}
-	}
-	s.qdAuto[ch] = now
+	prev, had := s.qdAuto[guild]
+	s.qdAuto[guild] = now
 	s.mu.Unlock()
+	// A refusal before anything was posted gives the cooldown back; a refused post keeps it,
+	// so an ignored or paused channel does not retry (and log) on every message.
+	undo := func() {
+		s.mu.Lock()
+		if had {
+			s.qdAuto[guild] = prev
+		} else {
+			delete(s.qdAuto, guild)
+		}
+		s.mu.Unlock()
+	}
 
 	if _, err := s.state(guildID); err != nil {
 		log.Printf("[QUICKDRAW] No house round in %s: %v", channelID, err)
+		undo()
 		return
 	}
 	v, err := s.draws.OpenHouse(guild, ch, 0, s.opts.QuickdrawPurse, now)
 	if err != nil {
-		return // a round opened in between, or too many are running
+		undo() // a round opened in between, or too many are running
+		return
 	}
 	msg, ok := s.guard.SendCard(channelID, s.qdCard(ch, v.Round)...)
 	if !ok {
@@ -456,25 +493,6 @@ func (s *Service) maybeHouseRound(guildID, channelID string, now time.Time) {
 	s.qdCards[ch] = msg.ID.String()
 	s.mu.Unlock()
 	log.Printf("[QUICKDRAW] Opened a house round in %s for %d gold.", channelID, s.opts.QuickdrawPurse)
-}
-
-// qdAutoMax is when qdAuto is pruned of channels past their cooldown. Channels come from the
-// allowlist and Discord's own events, so it stays near the number of channels games run in.
-const qdAutoMax = 256
-
-// balance is user's wallet, read now and never cached; 0 when it cannot be read.
-func (s *Service) balance(guildID string, user uint64) int64 {
-	store, err := s.corpora.For(guildID)
-	if err != nil {
-		return 0
-	}
-	var gold int
-	_ = store.View(func(r *storage.Reader) error {
-		wallet, err := readWallet(r)
-		gold = wallet[strconv.FormatUint(user, 10)]
-		return err
-	})
-	return int64(gold)
 }
 
 // shootByMessage is any message in a channel whose round is past its lobby: a shot at the time
@@ -591,6 +609,7 @@ func (s *Service) qdFinish(ch uint64, v quickdraw.Verdict, paint bool) {
 	msgID := s.qdCards[ch]
 	delete(s.qdCards, ch)
 	delete(s.qdSteady, ch)
+	s.qdAuto[st.Guild] = time.Now() // any round ending restarts the house cooldown
 	s.mu.Unlock()
 
 	if store, err := s.corpora.For(guildID); err != nil {
