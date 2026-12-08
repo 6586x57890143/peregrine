@@ -127,8 +127,9 @@ func (s *Service) Capture(channelID, messageID, authorID, content string, attach
 		log.Printf("[INFO] Skipping image cache for NSFW-flagged or named channel #%s", ch.Name)
 		return
 	}
-	if ch.Private {
-		// An image from a channel shut to @everyone could be reposted where everyone reads.
+	if !ch.Learned {
+		// Kept only from the channels peregrine learns from, for the reason it learns only
+		// there: anything kept can be reposted where everyone reads.
 		return
 	}
 

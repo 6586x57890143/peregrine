@@ -192,6 +192,12 @@ Assume users try to make the bot say gross or illegal things; the operator wears
 - Blocklist is data: `PEREGRINE_BLOCKLIST_PATH`, real file gitignored, `blocklist.example.txt`
   committed. Once set it fails closed (missing, unreadable, malformed, bad regex or empty file are
   startup errors). Categories: `slur`, `illegal` (plus alert), `spam` (learn only).
+- **Learning is an allowlist**, `PEREGRINE_LEARN_CHANNELS` (channel IDs; threads in them count).
+  Live learning, self-learning, ingest, repair and image capture all read the one
+  `channels.Learned` set; empty learns nothing. No permission-derived rule: "@everyone can see
+  it" excluded the members-role channel a server actually talks in, and looser rules leak staff
+  rooms. The weekly chat board counts learned messages, so it covers these channels only; the
+  bot's own replies are learned but never counted.
 - `PEREGRINE_PAUSE_ALL_WRITES` refuses every send but not learning.
 - Author diversity (`PEREGRINE_MIN_DISTINCT_AUTHORS`, default 2) is a **filter, not a penalty**,
   and never relaxes when it empties the candidate set. It applies to all three word producers

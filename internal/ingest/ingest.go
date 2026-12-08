@@ -131,6 +131,10 @@ type Options struct {
 	// double-counts nothing, needs no bucket dropped, and leaves an interrupted pass as
 	// monotone progress rather than a corpus worse than it started.
 	Until time.Time
+
+	// Learn is the channels read, PEREGRINE_LEARN_CHANNELS. Nothing else is asked for, so an
+	// empty list reads nothing.
+	Learn chans.Learned
 }
 
 func (o Options) withDefaults() Options {
@@ -261,9 +265,7 @@ func (in *Ingester) guild(ctx context.Context, guildID, guildName string) Stats 
 		if !ok {
 			continue
 		}
-		// What only some could read, or NSFW, is not learned. Nor read: asking
-		// is a refused request when the bot can't see it either.
-		if text.NSFW() || chans.Hidden(text, nil) {
+		if !in.opts.Learn.Has(text.ID().String(), "") {
 			continue
 		}
 		g.Go(func() error {

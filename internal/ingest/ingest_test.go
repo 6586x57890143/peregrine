@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	chans "github.com/6586x57890143/peregrine/internal/channels"
 	"net/http"
 	"strconv"
 	"sync"
@@ -231,8 +232,11 @@ func fixture(msgs ...discord.Message) (*fakeSession, *memCursors, *recordingLear
 }
 
 func opts() Options {
-	return Options{Lookback: time.Hour, GuildConcurrency: 2, ChannelConcurrency: 2, PageSize: 100}
+	return Options{Lookback: time.Hour, GuildConcurrency: 2, ChannelConcurrency: 2, PageSize: 100, Learn: learnAll}
 }
+
+// learnAll lists every channel these tests build.
+var learnAll = chans.NewLearned([]string{c1, good, bad, textC, voice, cat})
 
 // TestASecondPassLearnsNothingNew is the pin for finding 13, and it is the whole point of
 // this milestone.
@@ -714,12 +718,15 @@ func TestManyGuildsAndChannelsConcurrently(t *testing.T) {
 	f := newFake()
 
 	const guilds, channels, msgs = 6, 5, 4
+	o := opts()
+	o.Learn = chans.Learned{}
 	for gi := range guilds {
 		gid := strconv.Itoa(1100 + gi)
 		f.guilds = append(f.guilds, discord.OAuth2Guild{ID: snowflake.MustParse(gid), Name: gid})
 		for ci := range channels {
 			cid := strconv.Itoa(2100 + gi*10 + ci)
 			f.channels[gid] = append(f.channels[gid], text(cid, cid))
+			o.Learn[cid] = struct{}{}
 			for mi := range msgs {
 				// Unique sequence bits per message so IDs never collide across channels.
 				seq := (gi*channels+ci)*msgs + mi + 1
@@ -730,7 +737,7 @@ func TestManyGuildsAndChannelsConcurrently(t *testing.T) {
 	}
 
 	l := newLearner()
-	st, err := New(f, newCursors(), l, nil, opts()).Run(context.Background())
+	st, err := New(f, newCursors(), l, nil, o).Run(context.Background())
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -773,6 +780,7 @@ func TestWalkStopsAtTheUntilBound(t *testing.T) {
 	in := New(f, newCursors(), rec, nil, Options{
 		Lookback: 365 * 24 * time.Hour,
 		Until:    boundary,
+		Learn:    learnAll,
 	})
 	if _, err := in.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -808,7 +816,7 @@ func TestWalkWithNoUntilBoundIsUnchanged(t *testing.T) {
 	}
 
 	rec := newLearner()
-	in := New(f, newCursors(), rec, nil, Options{Lookback: 365 * 24 * time.Hour})
+	in := New(f, newCursors(), rec, nil, Options{Lookback: 365 * 24 * time.Hour, Learn: learnAll})
 	if _, err := in.Run(context.Background()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}

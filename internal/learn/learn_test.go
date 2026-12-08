@@ -182,6 +182,14 @@ func TestTheBotIsExcludedFromAuthorDiversity(t *testing.T) {
 		t.Errorf("the bot contributed %d to author diversity, want 0: its own output must not "+
 			"bootstrap a phrase into eligibility (SPEC.md section 4, A6)", got.Authors)
 	}
+	if err := s.View(func(r *storage.Reader) error {
+		if _, ok, _ := r.UserStat(botID); ok {
+			t.Error("the bot's own reply counted as a chat message on the weekly board")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // TestDedupeByMessageID is finding 13's other half. The backfill re-reads recent history, and

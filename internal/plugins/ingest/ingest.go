@@ -15,6 +15,7 @@ package ingest
 
 import (
 	"context"
+	"github.com/6586x57890143/peregrine/internal/channels"
 	"log/slog"
 	"sync"
 	"time"
@@ -50,6 +51,9 @@ type Options struct {
 
 	// BatchDelay paces the pages.
 	BatchDelay time.Duration
+
+	// Learn is the channels read (PEREGRINE_LEARN_CHANNELS).
+	Learn channels.Learned
 }
 
 // Service is the feature.
@@ -155,6 +159,7 @@ func (s *Service) Once(ctx context.Context) {
 			GuildConcurrency:   s.opts.GuildConcurrency,
 			ChannelConcurrency: s.opts.ChannelConcurrency,
 			BatchDelay:         s.opts.BatchDelay,
+			Learn:              s.opts.Learn,
 		})
 
 	stats, err := in.Run(ctx)
