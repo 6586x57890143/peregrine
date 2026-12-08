@@ -213,6 +213,20 @@ func (f *fakeCorpus) NameTopicsFor(name string) (map[string]corpus.TopicAssoc, e
 	return f.nameTopics[name], nil
 }
 
+func (f *fakeCorpus) EachTopicWord(word string, fn func(string, corpus.TopicAssoc)) error {
+	for k, d := range f.topicWords[word] {
+		fn(k, d)
+	}
+	return nil
+}
+
+func (f *fakeCorpus) EachNameTopic(name string, fn func(string, corpus.TopicAssoc)) error {
+	for k, d := range f.nameTopics[name] {
+		fn(k, d)
+	}
+	return nil
+}
+
 // sortStrings avoids importing sort into a file that is otherwise all data.
 func sortStrings(s []string) {
 	for i := 1; i < len(s); i++ {

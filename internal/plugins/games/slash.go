@@ -259,7 +259,11 @@ func (s *Service) registerCommands() {
 			"command still works.")
 		return
 	}
-	s.guard.RegisterCommands(s.client.ApplicationID, definitions(s.opts.Enabled, s.wheelOn(), s.quickdrawOn()))
+	defs := definitions(s.opts.Enabled, s.wheelOn(), s.quickdrawOn())
+	if s.opts.Learning != nil {
+		defs = append(defs, learnCommand())
+	}
+	s.guard.RegisterCommands(s.client.ApplicationID, defs)
 }
 
 // users is the REST that resolves a name nobody's member cache has, or nil with no client.
@@ -324,6 +328,11 @@ func (s *Service) route(i *discordguard.Interaction) {
 			}
 		case configCommandName:
 			handle = s.handleConfig
+		case learnCommandName:
+			if s.opts.Learning == nil {
+				return
+			}
+			handle = s.handleLearnConfig
 		case boardCommandName:
 			handle = s.handleLeaderboard
 		case walletCommandName:
@@ -342,6 +351,8 @@ func (s *Service) route(i *discordguard.Interaction) {
 			handle = s.handleWheelButton
 		case strings.HasPrefix(name, qdPrefix+":"):
 			handle = s.handleQuickdrawButton
+		case strings.HasPrefix(name, learnPrefix+":"):
+			handle = s.handleLearnSelect
 		}
 	case discord.InteractionTypeModalSubmit:
 		// Only the wheel opens forms, and its handler ignores an id that is not its own.

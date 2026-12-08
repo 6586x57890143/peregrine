@@ -719,14 +719,15 @@ func TestManyGuildsAndChannelsConcurrently(t *testing.T) {
 
 	const guilds, channels, msgs = 6, 5, 4
 	o := opts()
-	o.Learn = chans.Learned{}
+	learn := chans.Learned{}
+	o.Learn = learn
 	for gi := range guilds {
 		gid := strconv.Itoa(1100 + gi)
 		f.guilds = append(f.guilds, discord.OAuth2Guild{ID: snowflake.MustParse(gid), Name: gid})
 		for ci := range channels {
 			cid := strconv.Itoa(2100 + gi*10 + ci)
 			f.channels[gid] = append(f.channels[gid], text(cid, cid))
-			o.Learn[cid] = struct{}{}
+			learn[cid] = struct{}{}
 			for mi := range msgs {
 				// Unique sequence bits per message so IDs never collide across channels.
 				seq := (gi*channels+ci)*msgs + mi + 1

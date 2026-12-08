@@ -78,7 +78,7 @@ type Options struct {
 	Enabled []string
 
 	// Learn is the channels a pass re-reads: the same list the live learner keeps to.
-	Learn channels.Learned
+	Learn channels.LearnSet
 
 	// Override is the boundary for jobs whose generation predates generation stamping.
 	//

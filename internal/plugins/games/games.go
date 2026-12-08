@@ -107,6 +107,10 @@ type Options struct {
 	Enabled bool
 	Mode    Mode
 
+	// Learning is the per-guild learn list /peregrine-config edits; nil leaves the command
+	// unregistered.
+	Learning LearnChannels
+
 	// Interval paces ModeInterval. It is a core.Loop's period now, which is what makes the
 	// setting mean what its name says: it used to pace the AUTONOMOUS POSTER, so
 	// PEREGRINE_WORDGAME_INTERVAL controlled how often the bot said something that was not

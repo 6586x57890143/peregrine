@@ -250,16 +250,32 @@ func (w *Writer) addAssoc(bucket, a, b string, position float64) error {
 }
 
 func (r *Reader) assocsFor(bucket, a string) (map[string]corpus.TopicAssoc, error) {
+	out := map[string]corpus.TopicAssoc{}
+	if err := r.eachAssoc(bucket, a, func(name string, d corpus.TopicAssoc) { out[name] = d }); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// EachTopicWord streams TopicWordsFor's range without building it.
+func (r *Reader) EachTopicWord(word string, fn func(string, corpus.TopicAssoc)) error {
+	return r.eachAssoc(bucketTopicWord, word, fn)
+}
+
+// EachNameTopic streams NameTopicsFor's range without building it.
+func (r *Reader) EachNameTopic(name string, fn func(string, corpus.TopicAssoc)) error {
+	return r.eachAssoc(bucketNameTopic, name, fn)
+}
+
+func (r *Reader) eachAssoc(bucket, a string, fn func(string, corpus.TopicAssoc)) error {
 	bkt := r.bucket(bucket)
 	if bkt == nil {
-		return nil, nil
+		return nil
 	}
 	seek, limit, err := ngramPrefixRange(a)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	out := map[string]corpus.TopicAssoc{}
 	c := bkt.Cursor()
 	for k, v := c.Seek(seek); k != nil && bytes.Compare(k, limit) < 0; k, v = c.Next() {
 		name, ok := splitNgramKey(k, len(a))
@@ -267,9 +283,9 @@ func (r *Reader) assocsFor(bucket, a string) (map[string]corpus.TopicAssoc, erro
 			continue
 		}
 		count, posSum := decodeAssoc(v)
-		out[name] = corpus.TopicAssoc{Count: count, PosSum: posSum}
+		fn(name, corpus.TopicAssoc{Count: count, PosSum: posSum})
 	}
-	return out, nil
+	return nil
 }
 
 // ---------------------------------------------------------------- names

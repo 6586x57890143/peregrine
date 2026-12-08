@@ -62,11 +62,12 @@ func registerServices(
 	// Where people are talking and who is around, counted from the messages the gateway
 	// already delivers. One tracker for four consumers, each bringing its own window.
 	tracker := activity.New(activity.Options{})
-	// The channels learned from, and nothing else (PEREGRINE_LEARN_CHANNELS).
-	learned := channels.NewLearned(cfg.LearnChannels)
-	if len(learned) == 0 {
-		log.Warn("PEREGRINE_LEARN_CHANNELS is empty: nothing will be learned")
+	// The channels learned from, and nothing else: each guild's /peregrine-config list, or
+	// PEREGRINE_LEARN_CHANNELS until it has one.
+	if len(cfg.LearnChannels) == 0 {
+		log.Warn("PEREGRINE_LEARN_CHANNELS is empty: a server learns nothing until an admin picks channels with /peregrine-config")
 	}
+	learned := channels.NewLearning(corpora, channels.NewLearned(cfg.LearnChannels), client.Caches)
 	resolver := channels.FromCache(client.Caches, learned)
 
 	// The corpus writer. One per process, and the only way anything enters the corpus.
@@ -214,6 +215,7 @@ func registerServices(
 		SweepTick:           cfg.WordGameSweepTick,
 		ActiveChannelWindow: cfg.ActiveChannelWindow,
 		AllowChannels:       wordGameChannels,
+		Learning:            learned,
 		AdminUserIDs:        cfg.AdminUserIDs,
 		PointsBase:          cfg.WordGamePointsBase,
 	})

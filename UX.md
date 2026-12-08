@@ -29,7 +29,7 @@ Two voices, and they must not be confused.
 - **Records are embeds**: the leaderboard and the wheel card. The wheel's strip art is a PNG
   served from `PEREGRINE_WHEEL_ASSET_URL`, never uploaded.
 - **Panels are Components V2 containers**, per DESIGN.md, sent through the guard's card
-  methods: the quickdraw card and `/wordgame-config`. A game whose state changes in place is one
+  methods: the quickdraw card, `/wordgame-config` and `/peregrine-config`. A game whose state changes in place is one
   card edited, never a new post per state. Quickdraw's draw changes three things at once (the
   heading, the accent and the fire button's colour), because it is the moment the game is.
 

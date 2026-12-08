@@ -2,6 +2,7 @@ package markov
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -14,9 +15,8 @@ import (
 //
 // They are one thing here: a Persona owns both an in-sampler lexicon bias and a
 // post-pass, so "how roast-y is this reply" is one decision made once rather than two
-// unrelated coin flips that can disagree. The post-pass chooses where to insert by
-// POSITION WEIGHT rather than a bare index, which is the part that was actually broken:
-// an interjection is funny in the middle of a sentence and reads as a typo at its edges.
+// unrelated coin flips that can disagree. The post-pass adds filler at an edge only, and only
+// filler the corpus attests next to that sentence (see Style and AttestedFiller).
 
 // Persona selects which vocabulary bias and which filler apply to a sentence.
 type Persona int
@@ -74,6 +74,51 @@ var (
 	}
 )
 
+// Filler is the openers and closers Style may choose from for one sentence.
+type Filler struct{ Openers, Closers []string }
+
+// AnyFiller is every opener and closer, unchecked: for callers with no corpus at hand.
+var AnyFiller = Filler{Openers: openers, Closers: closers}
+
+// AttestedFiller is the filler whose join with this sentence the corpus has seen: every
+// trigram across the seam between the filler and the sentence's first (or last) words.
+//
+// Replayed against the production corpus, filler at the edges was the largest single source
+// of unattested trigrams in the output ("idk but conscience a", "valid omg peregrine"): a
+// random opener in front of a sentence it has never preceded reads as two fragments. Kept to
+// joins the server has actually made, filler reads as their register rather than a stamp.
+// words are the sentence's tokens as generated, in stored form; c must be read inside the
+// transaction that produced them.
+func AttestedFiller(c Corpus, words []string) Filler {
+	var f Filler
+	if len(words) < 2 {
+		return f
+	}
+	for _, o := range openers {
+		if seamAttested(c, append(strings.Fields(o), words[:2]...), len(strings.Fields(o))) {
+			f.Openers = append(f.Openers, o)
+		}
+	}
+	tail := words[len(words)-2:]
+	for _, cl := range closers {
+		if seamAttested(c, append(slices.Clone(tail), strings.Fields(cl)...), len(tail)) {
+			f.Closers = append(f.Closers, cl)
+		}
+	}
+	return f
+}
+
+// seamAttested reports whether every trigram of seq that straddles position at (the first
+// token on the far side of the seam) is in the corpus.
+func seamAttested(c Corpus, seq []string, at int) bool {
+	for j := max(at-2, 0); j <= at-1 && j+2 < len(seq); j++ {
+		if _, ok, err := c.Successor(seq[j]+" "+seq[j+1], seq[j+2]); err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // lexiconBias is the in-sampler half: the logit added to a candidate that is in the
 // persona's vocabulary.
 func (g *Generator) lexiconBias(p Persona, token string) float64 {
@@ -106,7 +151,10 @@ func (g *Generator) lexiconBias(p Persona, token string) float64 {
 //
 // Sentences under four words are returned untouched. A three-word reply plus an opener
 // is mostly filler, and filler is the seasoning rather than the dish.
-func Style(src Source, w Weights, s string, p Persona, aboutName bool) string {
+//
+// f is the filler allowed for this sentence (AttestedFiller, or AnyFiller): when the chosen
+// edge has none the other is tried, and with none at all the sentence goes out plain.
+func Style(src Source, w Weights, s string, p Persona, aboutName bool, f Filler) string {
 	if src == nil {
 		src = DefaultSource{}
 	}
@@ -145,13 +193,20 @@ func Style(src Source, w Weights, s string, p Persona, aboutName bool) string {
 	// "gotten that is (just saying) good to alex" is what they read like. Finding 45 had
 	// already bounded WHERE they could go; no position fixed what they did to the sentence
 	// around them (SPEC.md section 8, finding 60).
-	if src.IntN(2) == 0 {
-		return openers[src.IntN(len(openers))] + " " + s
+	front := src.IntN(2) == 0
+	if (front && len(f.Openers) == 0) || (!front && len(f.Closers) == 0) {
+		front = !front
 	}
-	return s + " " + closers[src.IntN(len(closers))]
+	switch {
+	case front && len(f.Openers) > 0:
+		return f.Openers[src.IntN(len(f.Openers))] + " " + s
+	case !front && len(f.Closers) > 0:
+		return s + " " + f.Closers[src.IntN(len(f.Closers))]
+	}
+	return s
 }
 
-// Style on a Generator delegates, for callers that already have one.
+// Style on a Generator delegates, with the filler its corpus attests for s.
 func (g *Generator) Style(s string, p Persona, aboutName bool) string {
-	return Style(g.src, g.weights, s, p, aboutName)
+	return Style(g.src, g.weights, s, p, aboutName, AttestedFiller(g.corpus, strings.Fields(s)))
 }

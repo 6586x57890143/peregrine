@@ -43,9 +43,6 @@ type Step struct {
 	// check and for sentence progress.
 	Sentence []string
 
-	// Prompt is the original prompt text, for the similarity term.
-	Prompt string
-
 	// PromptSet is the normalized set of words the user actually typed.
 	PromptSet map[string]struct{}
 
