@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -256,7 +257,23 @@ func (s *Service) handleQuickdraw(i *discordguard.Interaction) {
 		return
 	}
 
+	// A card still up is a round that ended and is still being paid; a new one now would
+	// take its card.
+	s.mu.Lock()
+	_, carded := s.qdCards[ch]
+	s.mu.Unlock()
+	if carded {
+		s.guard.Respond(i, "a round is already running here", true)
+		return
+	}
+
 	stake := int64(i.Options[optStake].Int)
+	_, named := i.Options[optStake]
+	if !named {
+		// The server's default ante, so a round is for something unless somebody says
+		// otherwise.
+		stake = s.opts.QuickdrawStake
+	}
 	v, err := s.draws.Open(guild, ch, user, stake, time.Now())
 	switch {
 	case errors.Is(err, quickdraw.ErrBusy):
@@ -271,8 +288,16 @@ func (s *Service) handleQuickdraw(i *discordguard.Interaction) {
 	}
 	if err := s.escrow(i.GuildID, ch, user, v.Debit); err != nil {
 		s.draws.Leave(ch, user)
-		s.refuseStake(i, err, v.Debit)
-		return
+		if named || !errors.Is(err, errBroke) {
+			s.refuseStake(i, err, v.Debit)
+			return
+		}
+		// Short of a default nobody chose: play for the record rather than refuse. Tried
+		// at the hold itself, so no wallet read can go stale in between.
+		if v, err = s.draws.Open(guild, ch, user, 0, time.Now()); err != nil {
+			s.guard.Respond(i, "a round is already running here", true)
+			return
+		}
 	}
 	s.qdName(ch, user, name)
 
@@ -390,6 +415,86 @@ func (s *Service) Shoot(channelID, messageID, authorID string) {
 	s.shootByMessage(channelID, messageID, authorID)
 }
 
+// HouseRound opens a free round with a purse when a channel has earned one. Chat calls it after
+// the learn gate, so a refused message (spam) is not another roll at minted gold.
+//
+// The purse is minted, so the cooldown is per GUILD, not per channel (busy channels must not
+// multiply it), and any round ending restarts it (qdFinish), so a house lobby never lands
+// under the result card of the round before it.
+func (s *Service) HouseRound(guildID, channelID string) {
+	if !s.quickdrawOn() || !s.opts.QuickdrawAuto || s.counter == nil || !s.allowed(guildID, channelID) {
+		return
+	}
+	guild, err1 := strconv.ParseUint(guildID, 10, 64)
+	ch, err2 := strconv.ParseUint(channelID, 10, 64)
+	if err1 != nil || err2 != nil {
+		return
+	}
+	if _, r := s.draws.Channel(ch); r != nil {
+		return
+	}
+	if s.wheels != nil {
+		if _, live := s.wheels.Snapshot(channelID); live {
+			return // the wheel's card owns the channel
+		}
+	}
+	now := time.Now()
+	// A card still up is a round the engine has ended and qdFinish has not cleared yet:
+	// opening now would hand it the new round's card.
+	blocked := func() bool {
+		_, carded := s.qdCards[ch]
+		last, seen := s.qdAuto[guild]
+		return carded || seen && now.Sub(last) < s.opts.QuickdrawCooldown
+	}
+	s.mu.Lock()
+	no := blocked()
+	s.mu.Unlock()
+	// The counter is another package's lock, asked outside ours (the scramble's rule).
+	if no || s.counter.Count(channelID, s.opts.ActivityWindow) < s.opts.ActivityThreshold ||
+		rand.Float64() >= s.opts.TriggerChance {
+		return
+	}
+	s.mu.Lock()
+	if blocked() {
+		s.mu.Unlock()
+		return // another message won the race
+	}
+	prev, had := s.qdAuto[guild]
+	s.qdAuto[guild] = now
+	s.mu.Unlock()
+	// A refusal before anything was posted gives the cooldown back; a refused post keeps it,
+	// so an ignored or paused channel does not retry (and log) on every message.
+	undo := func() {
+		s.mu.Lock()
+		if had {
+			s.qdAuto[guild] = prev
+		} else {
+			delete(s.qdAuto, guild)
+		}
+		s.mu.Unlock()
+	}
+
+	if _, err := s.state(guildID); err != nil {
+		log.Printf("[QUICKDRAW] No house round in %s: %v", channelID, err)
+		undo()
+		return
+	}
+	v, err := s.draws.OpenHouse(guild, ch, 0, s.opts.QuickdrawPurse, now)
+	if err != nil {
+		undo() // a round opened in between, or too many are running
+		return
+	}
+	msg, ok := s.guard.SendCard(channelID, s.qdCard(ch, v.Round)...)
+	if !ok {
+		s.draws.Abort(ch) // nothing was held, so nothing to pay back
+		return
+	}
+	s.mu.Lock()
+	s.qdCards[ch] = msg.ID.String()
+	s.mu.Unlock()
+	log.Printf("[QUICKDRAW] Opened a house round in %s for %d gold.", channelID, s.opts.QuickdrawPurse)
+}
+
 // shootByMessage is any message in a channel whose round is past its lobby: a shot at the time
 // in the message's snowflake. It never consumes the message.
 func (s *Service) shootByMessage(channelID, messageID, authorID string) {
@@ -504,6 +609,7 @@ func (s *Service) qdFinish(ch uint64, v quickdraw.Verdict, paint bool) {
 	msgID := s.qdCards[ch]
 	delete(s.qdCards, ch)
 	delete(s.qdSteady, ch)
+	s.qdAuto[st.Guild] = time.Now() // any round ending restarts the house cooldown
 	s.mu.Unlock()
 
 	if store, err := s.corpora.For(guildID); err != nil {
@@ -625,18 +731,18 @@ func (s *Service) qdCard(ch uint64, r quickdraw.Round) []discord.LayoutComponent
 
 	switch r.Phase {
 	case quickdraw.Lobby:
-		sub = fmt.Sprintf("-# %s · closes <t:%d:R>", stakeLine(r.Stake), r.LobbyEnds.Unix())
+		sub = fmt.Sprintf("-# %s · closes <t:%d:R>", stakeLine(r.Stake, r.Purse), r.LobbyEnds.Unix())
 		body = append(body, discord.NewTextDisplay(readout(lobbyFacts(r, st, names, s.draws.Rules().BountyPer))),
 			discord.NewTextDisplay("-# when it says draw, hit fire or say anything; too early and you're out"))
 		button = discord.NewPrimaryButton("join", qdJoin)
 	case quickdraw.Steady, quickdraw.Drawing:
 		accent = accentWarn
-		sub = fmt.Sprintf("-# %s · %d in", stakeLine(r.Stake), len(r.Players))
+		sub = fmt.Sprintf("-# %s · %d in", stakeLine(r.Stake, r.Purse), len(r.Players))
 		body = append(body, discord.NewTextDisplay("# steady"))
 		button = discord.NewSecondaryButton("fire", qdFire)
 	default: // Live: the draw.
 		accent = accentOK
-		sub = fmt.Sprintf("-# %s · %d in", stakeLine(r.Stake), len(r.Players))
+		sub = fmt.Sprintf("-# %s · %d in", stakeLine(r.Stake, r.Purse), len(r.Players))
 		body = append(body, discord.NewTextDisplay("# draw"))
 		button = discord.NewSuccessButton("fire", qdFire)
 	}
@@ -677,6 +783,9 @@ func (s *Service) qdResult(v quickdraw.Verdict, names map[uint64]string) []disco
 		}
 		if v.Jackpot > 0 {
 			facts = append(facts, [2]string{"jackpot", commas(int(v.Jackpot))})
+		}
+		if v.Purse > 0 {
+			facts = append(facts, [2]string{"purse", commas(int(v.Purse))})
 		}
 		if v.Bounty > 0 {
 			facts = append(facts, [2]string{"bounty", commas(int(v.Bounty))})
@@ -721,11 +830,18 @@ func phaseWord(p quickdraw.Phase) string {
 	}
 }
 
-func stakeLine(stake int64) string {
+func stakeLine(stake, purse int64) string {
+	line := commas(int(stake)) + " gold each"
 	if stake == 0 {
-		return "for the record"
+		line = "for the record"
+		if purse > 0 {
+			line = "free to join"
+		}
 	}
-	return commas(int(stake)) + " gold each"
+	if purse > 0 {
+		line += " · " + commas(int(purse)) + " gold to the winner"
+	}
+	return line
 }
 
 func lobbyFacts(r quickdraw.Round, st quickdraw.State, names map[uint64]string, bountyPer int64) [][2]string {
@@ -735,9 +851,13 @@ func lobbyFacts(r quickdraw.Round, st quickdraw.State, names map[uint64]string, 
 			in = append(in, n)
 		}
 	}
-	facts := [][2]string{{"in", strings.Join(in, ", ")}}
-	if r.Stake > 0 {
-		facts = append(facts, [2]string{"pot", commas(int(r.Stake) * len(r.Players))})
+	who := strings.Join(in, ", ")
+	if who == "" {
+		who = "nobody yet"
+	}
+	facts := [][2]string{{"in", who}}
+	if pot := int(r.Stake)*len(r.Players) + int(r.Purse); pot > 0 {
+		facts = append(facts, [2]string{"pot", commas(pot)})
 	}
 	if st.Jackpot > 0 {
 		facts = append(facts, [2]string{"jackpot", commas(int(st.Jackpot))})

@@ -10,6 +10,7 @@ import (
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 
+	"github.com/6586x57890143/peregrine/internal/activity"
 	"github.com/6586x57890143/peregrine/internal/discordguard"
 	"github.com/6586x57890143/peregrine/internal/storage"
 	"github.com/6586x57890143/skua/game/quickdraw"
@@ -428,5 +429,116 @@ func TestAMessageFromTheLobbyIsNotAFalseStart(t *testing.T) {
 	r.settle()
 	if w := r.wallet(); w[bob] != 600 {
 		t.Errorf("bob should have won the pot: %v", w)
+	}
+}
+
+// busy is a Counter that reports every channel as having had n messages.
+type busy int
+
+func (b busy) Count(string, time.Duration) int        { return int(b) }
+func (busy) Busiest(time.Duration) []activity.Channel { return nil }
+
+func houseRig(t *testing.T, traffic int) *qdRig {
+	r := quickdrawFixture(t, nil)
+	r.s.counter = busy(traffic)
+	r.s.opts.QuickdrawAuto, r.s.opts.QuickdrawPurse = true, 50
+	r.s.opts.QuickdrawCooldown, r.s.opts.ActivityWindow = 20*time.Minute, 5*time.Minute
+	r.s.opts.ActivityThreshold, r.s.opts.TriggerChance = 5, 1
+	return r
+}
+
+// A busy channel gets a free round nobody had to start, its winner takes the purse, and the
+// cooldown keeps the next message from minting another.
+func TestABusyChannelGetsAHouseRoundThatPaysItsPurse(t *testing.T) {
+	r := houseRig(t, 5)
+	r.opened = time.Now()
+	r.s.HouseRound(testGuild, qdChan)
+	c := r.g.lastCard()
+	if c.op != "send" || !strings.Contains(c.text, "free to join") || !strings.Contains(c.text, "50 gold to the winner") ||
+		!strings.Contains(c.text, "nobody yet") {
+		t.Fatalf("house lobby: %+v", c)
+	}
+	r.press(alice, qdJoin, time.Now())
+	r.press(bob, qdJoin, time.Now())
+	stamp := r.draw()
+	r.press(alice, qdFire, stamp.Add(150*time.Millisecond))
+	r.settle()
+	if w := r.wallet(); w[alice] != 50 || w[bob] != 0 {
+		t.Errorf("wallets after a house round: %v, want alice paid the purse", w)
+	}
+	if c := r.g.lastCard(); !strings.Contains(c.text, "purse") {
+		t.Errorf("result card does not show the purse: %+v", c)
+	}
+	if got := r.s.board(testGuild).Golds()[alice]; got != 50 {
+		t.Errorf("weekly gold %d, want the 50 purse", got)
+	}
+
+	sent := len(r.g.cards)
+	r.s.HouseRound(testGuild, qdChan)
+	if len(r.g.cards) != sent {
+		t.Error("a second house round opened inside the cooldown")
+	}
+}
+
+func TestAQuietChannelGetsNoHouseRound(t *testing.T) {
+	r := houseRig(t, 4)
+	r.s.HouseRound(testGuild, qdChan)
+	if len(r.g.cards) != 0 {
+		t.Errorf("a channel under the threshold got a round: %+v", r.g.cards)
+	}
+}
+
+// No stake named is the server's default ante; a host who cannot cover it plays for the
+// record rather than being refused.
+func TestNoStakeNamedIsTheDefaultAnte(t *testing.T) {
+	r := quickdrawFixture(t, map[string]int{alice: 500, bob: 3})
+	r.s.opts.QuickdrawStake = 10
+	i := wheelCommand(alice, commandName)
+	i.ChannelID, i.Sub = qdChan, quickdrawCommandName
+	r.s.route(i)
+	if w := r.wallet(); w[alice] != 490 {
+		t.Fatalf("alice's wallet %d, want the default 10 held", w[alice])
+	}
+	r.s.qdFinish(r.ch, r.s.draws.Abort(r.ch), false)
+	if w := r.wallet(); w[alice] != 500 {
+		t.Fatalf("the aborted ante did not come back: %d", w[alice])
+	}
+
+	i = wheelCommand(bob, commandName)
+	i.ChannelID, i.Sub = qdChan, quickdrawCommandName
+	r.s.route(i)
+	if _, round := r.s.draws.Channel(r.ch); round == nil || round.Stake != 0 {
+		t.Fatalf("a host short of the default got %+v, want a round for the record", round)
+	}
+}
+
+// A round the engine has ended but qdFinish has not cleared still owns its card: a house round
+// opened then would have its card taken and never be ticked again.
+func TestNoHouseRoundWhileTheLastCardIsUp(t *testing.T) {
+	r := houseRig(t, 5)
+	r.s.mu.Lock()
+	r.s.qdCards[r.ch] = "77"
+	r.s.mu.Unlock()
+	r.s.HouseRound(testGuild, qdChan)
+	if len(r.g.cards) != 0 {
+		t.Errorf("a house round opened over a card still being paid: %+v", r.g.cards)
+	}
+}
+
+// Any round ending restarts the house cooldown, so a house lobby never lands under the result
+// card of the round before it; and the cooldown is the guild's, so a second busy channel does
+// not mint a second purse.
+func TestAnyRoundEndingRestartsTheGuildsCooldown(t *testing.T) {
+	r := houseRig(t, 5)
+	r.open(alice, 0)
+	r.press(bob, qdJoin, time.Now())
+	stamp := r.draw()
+	r.press(alice, qdFire, stamp.Add(100*time.Millisecond))
+	r.settle()
+	sent := len(r.g.cards)
+	r.s.HouseRound(testGuild, qdChan)
+	r.s.HouseRound(testGuild, flake(901))
+	if len(r.g.cards) != sent {
+		t.Error("a house round opened straight after a round ended")
 	}
 }

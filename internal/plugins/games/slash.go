@@ -171,7 +171,7 @@ func definitions(wordGames, wheelOn, quickdrawOn bool) []discord.ApplicationComm
 			Options: []discord.ApplicationCommandOption{
 				discord.ApplicationCommandOptionInt{
 					Name:        optStake,
-					Description: "Gold each player puts in (default 0, for the record)",
+					Description: "Gold each player puts in (default: the server's ante; 0 plays for the record)",
 					MinValue:    new(0),
 					MaxValue:    new(int(quickdraw.Standard().MaxStake)),
 				},
