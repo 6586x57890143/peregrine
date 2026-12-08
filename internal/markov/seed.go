@@ -2,6 +2,7 @@ package markov
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -76,8 +77,7 @@ const (
 // is association and recency.
 //
 // AN EMPTY TIER SPENDS NOTHING, which makes this self-correcting as the corpus fills. With
-// the association indexes starved, as they are in production today (finding 45), a
-// name-bearing prompt gives the name tier 50/150 = 33%; once the indexes are populated the
+// the association indexes empty, as on a young corpus, a name-bearing prompt gives the name tier 50/150 = 33%; once the indexes are populated the
 // same constants give 50/200 = 25%. Roughly one reply in three now, settling to one in four,
 // with no constant changing.
 var seedBudget = [numSeedTiers]float64{
@@ -271,11 +271,33 @@ type SeedInput struct {
 // string: the caller knows whether it would rather fall back to a prompt word or say
 // nothing, and this does not.
 func (g *Generator) Seed(in SeedInput) string {
-	// The candidates that came from what the user typed. Exempt from the author-diversity
-	// gate below, because echoing somebody's own words back is not poisoning.
-	fromPrompt := map[string]struct{}{}
+	return g.SeedFrom(g.Pool(in), in.Trace)
+}
 
-	return g.drawAttestedSeed(g.collectSeedCands(in, fromPrompt), fromPrompt, in.Trace)
+// SeedPool is the seed candidates for one input. Collecting them is deterministic and most
+// of what seeding costs (the two-hop tier decodes association ranges); the draw is the
+// random part. So a caller re-seeding the same prompt collects once and draws per attempt.
+// Valid only inside the transaction it was collected in.
+type SeedPool struct {
+	cands *seedCands
+
+	// fromPrompt is the candidates that came from what the user typed, exempt from the
+	// author-diversity gate at draw time: echoing somebody's own words back is not poisoning.
+	fromPrompt map[string]struct{}
+}
+
+// Pool collects the seed candidates for in.
+func (g *Generator) Pool(in SeedInput) *SeedPool {
+	p := &SeedPool{fromPrompt: map[string]struct{}{}}
+	p.cands = g.collectSeedCands(in, p.fromPrompt)
+	return p
+}
+
+// SeedFrom draws a seed from p, or returns "" when it offers nothing. A candidate that fails
+// attestation is dropped from p for good, which is right for every later draw in the same
+// transaction: it would fail again.
+func (g *Generator) SeedFrom(p *SeedPool, tr *Trace) string {
+	return g.drawAttestedSeed(p.cands, p.fromPrompt, tr)
 }
 
 // collectSeedCands runs every tier and returns the unnormalized candidates.
@@ -509,50 +531,61 @@ type assocEntry struct {
 // with a token tie-break so the walk is deterministic: an unstable order here would
 // make the golden samples irreproducible, which is the whole reason they are useful.
 func (g *Generator) topAssoc(word string, limit int) []assocEntry {
-	merged := map[string]corpus.TopicAssoc{}
-
-	if assoc, err := g.corpus.TopicWordsFor(word); err == nil {
-		for other, d := range assoc {
-			if d.Count >= twoHopMinCount {
-				merged[other] = d
-			}
+	// Each index streamed into its own bounded top list, then the two merged. The same
+	// answer as ranking the merged map: a word's merged count is the larger of its two, so a
+	// word in the merged top `limit` is in the top `limit` of the index that gave it that
+	// count. Building the maps (tens of thousands of entries for a common word, to keep six)
+	// was most of what this tier cost.
+	var tw, nt []assocEntry
+	_ = g.corpus.EachTopicWord(word, func(other string, d corpus.TopicAssoc) {
+		if d.Count >= twoHopMinCount {
+			tw = keepTop(tw, assocEntry{word: other, assoc: d}, limit)
 		}
-	}
-	if assoc, err := g.corpus.NameTopicsFor(word); err == nil {
-		for other, d := range assoc {
-			if d.Count >= twoHopMinCount && d.Count > merged[other].Count {
-				merged[other] = d
-			}
+	})
+	_ = g.corpus.EachNameTopic(word, func(other string, d corpus.TopicAssoc) {
+		if d.Count >= twoHopMinCount {
+			nt = keepTop(nt, assocEntry{word: other, assoc: d}, limit)
 		}
+	})
+	if len(nt) == 0 {
+		return tw
 	}
-	if len(merged) == 0 {
-		return nil
+	var out []assocEntry
+	for _, e := range tw {
+		if i := slices.IndexFunc(nt, func(n assocEntry) bool { return n.word == e.word }); i >= 0 {
+			if nt[i].assoc.Count > e.assoc.Count {
+				continue // the name index's entry is kept below; a tie keeps the topic one
+			}
+			nt = slices.Delete(nt, i, i+1)
+		}
+		out = keepTop(out, e, limit)
 	}
+	for _, e := range nt {
+		out = keepTop(out, e, limit)
+	}
+	return out
+}
 
-	// A bounded insertion rather than a sort of everything: limit is single digits and a
-	// common word has tens of thousands of associates, so sorting them all to keep six was
-	// most of what this function cost.
+// keepTop inserts e into out, strongest first, keeping at most limit entries. A bounded
+// insertion rather than a sort: limit is single digits.
+func keepTop(out []assocEntry, e assocEntry, limit int) []assocEntry {
 	stronger := func(a, b assocEntry) bool {
 		if a.assoc.Count != b.assoc.Count {
 			return a.assoc.Count > b.assoc.Count
 		}
 		return a.word < b.word
 	}
-	out := make([]assocEntry, 0, limit+1)
-	for w, d := range merged {
-		e := assocEntry{word: w, assoc: d}
-		if len(out) == limit && !stronger(e, out[limit-1]) {
-			continue
-		}
-		i := len(out)
-		out = append(out, e)
-		for ; i > 0 && stronger(e, out[i-1]); i-- {
-			out[i] = out[i-1]
-		}
-		out[i] = e
-		if len(out) > limit {
-			out = out[:limit]
-		}
+	if len(out) == limit && !stronger(e, out[limit-1]) {
+		return out
+	}
+	i := len(out)
+	out = append(out, e)
+	for ; i > 0 && stronger(e, out[i-1]); i-- {
+		out[i] = out[i-1]
+	}
+	out[i] = e
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out
 }

@@ -46,6 +46,8 @@ type Interaction struct {
 
 	// CustomID is a component's or a modal's custom_id.
 	CustomID string
+	// Values are a channel select's chosen channel IDs; empty when nothing is chosen.
+	Values []string
 	// MessageID is the message a component was pressed on, or the one whose button opened a
 	// modal; "" otherwise.
 	MessageID string
@@ -70,11 +72,11 @@ func FromDiscord(i discord.Interaction) *Interaction {
 		return nil
 	}
 	out := &Interaction{
-		ID:        i.ID(),
-		Token:     i.Token(),
-		Type:      i.Type(),
-		At:        i.ID().Time(),
-		User:      i.User(),
+		ID:    i.ID(),
+		Token: i.Token(),
+		Type:  i.Type(),
+		At:    i.ID().Time(),
+		User:  i.User(),
 	}
 	// The channel is an embedded interface, nil when the payload carries none.
 	if ch := i.Channel(); ch.MessageChannel != nil {
@@ -103,6 +105,11 @@ func FromDiscord(i discord.Interaction) *Interaction {
 	case discord.ComponentInteraction:
 		if v.Data != nil {
 			out.CustomID = v.Data.CustomID()
+		}
+		if d, ok := v.Data.(discord.ChannelSelectMenuInteractionData); ok {
+			for _, id := range d.Values {
+				out.Values = append(out.Values, id.String())
+			}
 		}
 		if v.Message.ID != 0 {
 			out.MessageID = v.Message.ID.String()

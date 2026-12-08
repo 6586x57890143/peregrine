@@ -132,9 +132,9 @@ type Options struct {
 	// monotone progress rather than a corpus worse than it started.
 	Until time.Time
 
-	// Learn is the channels read, PEREGRINE_LEARN_CHANNELS. Nothing else is asked for, so an
-	// empty list reads nothing.
-	Learn chans.Learned
+	// Learn is the channels read: each guild's learn list. Nothing else is asked for, so nil
+	// or an empty list reads nothing.
+	Learn chans.LearnSet
 }
 
 func (o Options) withDefaults() Options {
@@ -265,7 +265,7 @@ func (in *Ingester) guild(ctx context.Context, guildID, guildName string) Stats 
 		if !ok {
 			continue
 		}
-		if !in.opts.Learn.Has(text.ID().String(), "") {
+		if in.opts.Learn == nil || !in.opts.Learn.Has(guildID, text.ID().String(), "") {
 			continue
 		}
 		g.Go(func() error {

@@ -33,6 +33,12 @@ import (
 // it, because the whole point is that reading these lines tells you what the channel will
 // look like.
 func generate(g *Generator, prompt string, persona Persona) []string {
+	var pool *SeedPool
+	return walkOnce(g, prompt, persona, &pool).Words
+}
+
+// walkOnce is one attempt, with whether it chose the sentinel, for the re-seed below.
+func walkOnce(g *Generator, prompt string, persona Persona, pool **SeedPool) Attempt {
 	promptWords := strings.Fields(prompt)
 
 	// THE NAMES IN THE PROMPT, which this harness did not resolve at all until now. Names and
@@ -80,10 +86,13 @@ func generate(g *Generator, prompt string, persona Persona) []string {
 		Names:          names,
 		NameTokens:     nameTokens,
 	}
-	seed := g.Seed(seedIn)
+	if *pool == nil {
+		*pool = g.Pool(seedIn)
+	}
+	seed := g.SeedFrom(*pool, nil)
 	if seed == "" {
 		if len(promptWords) == 0 {
-			return nil
+			return Attempt{}
 		}
 		seed = promptWords[0]
 	}
@@ -92,7 +101,6 @@ func generate(g *Generator, prompt string, persona Persona) []string {
 	length := NewLength(g.src, g.params.MinWords, g.params.MaxWords)
 
 	s := &Step{
-		Prompt:        prompt,
 		PromptSet:     map[string]struct{}{},
 		RecentWeights: recentWeights,
 		Used:          map[string]int{},
@@ -114,49 +122,9 @@ func generate(g *Generator, prompt string, persona Persona) []string {
 		s.Used[w]++
 	}
 
-	// Mirrors the production caller: whether the sentence CHOSE to end decides whether its
-	// trailing function words are trimmed.
-	chose := false
-
-	for !length.Done(len(s.Sentence)) {
-		if len(s.Prefix) == 0 {
-			break
-		}
-		s.Position = length.Progress(len(s.Sentence))
-
-		next, err := g.Next(s)
-		if err != nil {
-			break
-		}
-		if next == EndToken {
-			chose = true
-			break
-		}
-		if next == "" {
-			jump := g.Jump(seedIn, s)
-			if jump == "" {
-				break
-			}
-			next = jump
-		}
-
-		s.Sentence = append(s.Sentence, next)
-		s.Used[next]++
-		s.Ngrams[next] = struct{}{}
-		if len(s.Sentence) >= 2 {
-			s.Ngrams[lastN(s.Sentence, 2)] = struct{}{}
-		}
-		if len(s.Sentence) >= 3 {
-			s.Ngrams[lastN(s.Sentence, 3)] = struct{}{}
-		}
-		s.Prefix = append(s.Prefix, next)
-		if len(s.Prefix) > g.params.MaxNGram-1 {
-			s.Prefix = s.Prefix[1:]
-		}
-	}
-
-	s.Sentence = TrimDangling(s.Sentence, chose)
-	return s.Sentence
+	// The production walk itself, not a copy of it.
+	ended, _ := g.Walk(s, seedIn)
+	return Attempt{Words: s.Sentence, Ended: ended}
 }
 
 // generateReply is what a caller actually posts: the bounded re-seed and the two-word
@@ -172,22 +140,22 @@ func generate(g *Generator, prompt string, persona Persona) []string {
 // the attempt and draws a different seed, which is the only response available when a
 // seed dead-ends on its first step because nothing it can reach is eligible.
 func generateReply(g *Generator, prompt string, persona Persona, styled bool) string {
-	var best []string
+	var best Attempt
+	var pool *SeedPool
 	const attempts = 3
 	for range attempts {
-		words := generate(g, prompt, persona)
-		if len(words) > len(best) {
-			best = words
+		if a := walkOnce(g, prompt, persona, &pool); a.Beats(best, g.params.MinWords) {
+			best = a
 		}
-		if len(best) >= g.params.MinWords {
+		if best.Finished(g.params.MinWords) {
 			break
 		}
 	}
-	if len(best) < 2 {
+	if len(best.Words) < 2 {
 		return ""
 	}
 
-	out := strings.Join(best, " ")
+	out := strings.Join(best.Words, " ")
 	if styled {
 		// aboutName mirrors the production caller, which passes whether the prompt named
 		// anybody. It was hardcoded false, so the StyleChanceName branch at 0.65 had never

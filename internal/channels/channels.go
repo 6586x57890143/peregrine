@@ -18,6 +18,7 @@
 package channels
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -68,14 +69,23 @@ func NewLearned(ids []string) Learned {
 	return l
 }
 
-// Has reports whether a channel with this id, in parent (a thread's channel, or ""), is
-// learned.
-func (l Learned) Has(id, parent string) bool {
+// Has implements LearnSet for a flat list, the same in every guild.
+func (l Learned) Has(_, id, parent string) bool {
 	if _, ok := l[id]; ok {
 		return true
 	}
 	_, ok := l[parent]
 	return ok && parent != ""
+}
+
+// IDs is the list, sorted.
+func (l Learned) IDs() []string {
+	ids := make([]string, 0, len(l))
+	for id := range l {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // IsThread is whether t is a thread of any kind.
@@ -106,13 +116,13 @@ type Cache interface {
 	Channel(channelID snowflake.ID) (discord.GuildChannel, bool)
 }
 
-// FromCache returns a Resolver backed by disgo's channel cache, marking the channels on learn.
-// A nil cache resolves nothing.
-func FromCache(c Cache, learn Learned) Resolver { return cacheResolver{c: c, learn: learn} }
+// FromCache returns a Resolver backed by disgo's channel cache, marking the channels learn
+// says are learned. A nil cache resolves nothing; a nil learn marks none.
+func FromCache(c Cache, learn LearnSet) Resolver { return cacheResolver{c: c, learn: learn} }
 
 type cacheResolver struct {
 	c     Cache
-	learn Learned
+	learn LearnSet
 }
 
 func (r cacheResolver) Channel(id string) (Info, bool) {
@@ -136,7 +146,7 @@ func (r cacheResolver) Channel(id string) (Info, bool) {
 		NSFW:    nsfw(ch) || nsfw(parent),
 		GuildID: ch.GuildID().String(),
 		Text:    ch.Type() == discord.ChannelTypeGuildText,
-		Learned: r.learn.Has(id, parentID),
+		Learned: r.learn != nil && r.learn.Has(ch.GuildID().String(), id, parentID),
 	}, true
 }
 

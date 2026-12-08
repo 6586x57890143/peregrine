@@ -72,6 +72,15 @@ func TestAPressCarriesItsCustomIDAndMessage(t *testing.T) {
 	}
 }
 
+func TestAChannelSelectCarriesItsChannels(t *testing.T) {
+	i := FromDiscord(interactionOf(t, `{"id":"1","application_id":"2","type":3,"token":"t",`+member+`,
+		"message":{"id":"50","channel_id":"20","content":"","author":{"id":"2","username":"bot"}},
+		"data":{"custom_id":"pc:learn","component_type":8,"values":["61","62"],"resolved":{"channels":{}}}}`))
+	if i.CustomID != "pc:learn" || len(i.Values) != 2 || i.Values[0] != "61" || i.Values[1] != "62" {
+		t.Errorf("got %+v", i)
+	}
+}
+
 func TestAModalsInputsAreReadThroughTheirLabels(t *testing.T) {
 	i := FromDiscord(interactionOf(t, `{"id":"1","application_id":"2","type":5,"token":"t",`+member+`,
 		"message":{"id":"50","channel_id":"20","content":"","author":{"id":"2","username":"bot"}},

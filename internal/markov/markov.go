@@ -101,6 +101,12 @@ type Corpus interface {
 	TopicWordsFor(word string) (map[string]corpus.TopicAssoc, error)
 	NameTopicsFor(name string) (map[string]corpus.TopicAssoc, error)
 
+	// EachTopicWord and EachNameTopic are the same ranges streamed, for a caller that keeps a
+	// few entries of tens of thousands: building the map was most of what the two-hop tier
+	// cost (map growth and the garbage it leaves).
+	EachTopicWord(word string, fn func(other string, d corpus.TopicAssoc)) error
+	EachNameTopic(name string, fn func(topic string, d corpus.TopicAssoc)) error
+
 	// TopicWord is one entry of TopicWordsFor, by point lookup. The scorer asks it once
 	// per candidate per topic, where decoding the whole map per step cost three quarters
 	// of generation CPU on a real corpus.

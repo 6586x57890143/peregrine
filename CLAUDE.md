@@ -31,8 +31,9 @@ go test ./internal/markov/ -run TestGenerateGolden -v  # print golden samples an
 govulncheck ./...
 ```
 
-Judge an engine change on real text with `tools/replay`, not only the golden fixture. Average a
-few seeds before believing a one or two point difference:
+Judge an engine change on real text with `tools/replay`, not only the golden fixture. It reads
+the production dials from the archive's newest snapshot; `-weights w.json` lays markov.Weights
+fields over the defaults. Average a few seeds before believing a one or two point difference:
 ```sh
 go run ./tools/replay -db ./snapshot.db -tuning ./tuning -n 400 -q -seed 1
 go run ./tools/replay -db ./snapshot.db -tuning ./tuning -n 100 -misses
@@ -192,9 +193,10 @@ Assume users try to make the bot say gross or illegal things; the operator wears
 - Blocklist is data: `PEREGRINE_BLOCKLIST_PATH`, real file gitignored, `blocklist.example.txt`
   committed. Once set it fails closed (missing, unreadable, malformed, bad regex or empty file are
   startup errors). Categories: `slur`, `illegal` (plus alert), `spam` (learn only).
-- **Learning is an allowlist**, `PEREGRINE_LEARN_CHANNELS` (channel IDs; threads in them count).
-  Live learning, self-learning, ingest, repair and image capture all read the one
-  `channels.Learned` set; empty learns nothing. No permission-derived rule: "@everyone can see
+- **Learning is an allowlist per guild**: `/peregrine-config` (a channel select, saved in the
+  guild's corpus by `channels.Learning`), seeded from `PEREGRINE_LEARN_CHANNELS` until a guild
+  saves one. Threads in a listed channel count. Live learning, self-learning, ingest, repair and
+  image capture all read the one `channels.LearnSet`; an empty list learns nothing. No permission-derived rule: "@everyone can see
   it" excluded the members-role channel a server actually talks in, and looser rules leak staff
   rooms. The weekly chat board counts learned messages, so it covers these channels only; the
   bot's own replies are learned but never counted.
@@ -304,7 +306,7 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   a bump here; never fork an engine into this repo. One sweep `RunLoop` per game, no goroutine or
   timer per round. `internal/leaderboard` is peregrine's own board format, ranked by `game.Rank`.
 - Every game is a `/game` subcommand (M37). `/wordgame-config`, `/leaderboard`, `/wallet` stay
-  top-level. `TestTheRegisteredCommandMatchesWhatTheHandlerReads` guards registration.
+  top-level. `/peregrine-config` (the learn list) lives in this plugin too, for `Authorized`. `TestTheRegisteredCommandMatchesWhatTheHandlerReads` guards registration.
   `!wordgame` still works and refuses non-admins silently in channel (logged).
 - Every interaction exit answers (ephemeral acks; puzzles are normal channel posts). Handlers
   register in `Init`, commands in `Start`.
@@ -380,7 +382,12 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   function word. `TrimDangling` trims only sentences that ran out of chain, not ones that ended on
   the sentinel.
 - `generate.Sentence` returns a typed `Outcome`; callers log silence reasons. New reasons go in the
-  enum. Below two words nothing is posted; up to three re-seeds keep the longest attempt.
+  enum. Below two words nothing is posted. Up to three re-seeds, drawn from one `SeedPool`; the
+  kept attempt is `markov.Attempt.Beats` (chose the sentinel first, then longer).
+- **One walk loop**, `markov.(*Generator).Walk`, for production and the golden harness. Do not
+  copy it into a caller; the copies drifted (findings 51, 52).
+- Filler comes from `markov.AttestedFiller`, read inside the transaction: only openers and closers
+  whose seam trigrams the corpus attests.
 - Context: only the prompt may SEED; reply chain, channel topics and recalled names may only STEER.
   Referenced messages are never re-learned and the bot's own messages are not context. `Memory` has
   one accessor per question; per-channel, bounded at 200 channels.

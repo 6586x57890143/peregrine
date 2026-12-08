@@ -278,7 +278,7 @@ func TestOnlyListedChannelsAreLearned(t *testing.T) {
 			t.Errorf("channel %s: Learned = %v (resolved %v), want %v", id, info.Learned, ok, want)
 		}
 	}
-	if channels.NewLearned(nil).Has("20", "") || channels.NewLearned([]string{"20"}).Has("24", "") {
+	if channels.NewLearned(nil).Has("5", "20", "") || channels.NewLearned([]string{"20"}).Has("5", "24", "") {
 		t.Error("an empty list or an unlisted channel counted as learned")
 	}
 }

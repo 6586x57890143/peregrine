@@ -1,6 +1,7 @@
 package markov
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -13,7 +14,7 @@ func TestStyleLeavesShortSentencesAlone(t *testing.T) {
 	w.StyleChanceName = 1.0
 
 	for _, s := range []string{"", "bird", "bird moment", "the bird is"} {
-		if got := Style(seeded(1, 2), w, s, PersonaRoast, true); got != s {
+		if got := Style(seeded(1, 2), w, s, PersonaRoast, true, AnyFiller); got != s {
 			t.Errorf("Style(%q) = %q, want it untouched: under four words there is not "+
 				"enough sentence to season", s, got)
 		}
@@ -32,7 +33,7 @@ func TestStyleInsertsFillerWhenTheChanceIsCertain(t *testing.T) {
 	const base = "the bird is loose in the server again"
 	seenChanged := 0
 	for i := range 60 {
-		got := Style(seeded(uint64(i), uint64(i+1)), w, base, PersonaNeutral, false)
+		got := Style(seeded(uint64(i), uint64(i+1)), w, base, PersonaNeutral, false, AnyFiller)
 		if got != base {
 			seenChanged++
 			// Whatever arm fired, the original words must all survive in order: filler
@@ -58,7 +59,7 @@ func TestStyleRespectsTheChance(t *testing.T) {
 
 	const base = "the bird is loose in the server again"
 	for i := range 100 {
-		if got := Style(seeded(uint64(i), 7), w, base, PersonaNeutral, false); got != base {
+		if got := Style(seeded(uint64(i), 7), w, base, PersonaNeutral, false, AnyFiller); got != base {
 			t.Fatalf("with StyleChance 0, Style still changed the sentence to %q", got)
 		}
 	}
@@ -75,7 +76,7 @@ func TestStyleIsMoreLikelyForANameAndForRoast(t *testing.T) {
 		changed := 0
 		const runs = 3000
 		for i := range runs {
-			if Style(seeded(uint64(i), 99), w, base, persona, aboutName) != base {
+			if Style(seeded(uint64(i), 99), w, base, persona, aboutName, AnyFiller) != base {
 				changed++
 			}
 		}
@@ -169,7 +170,7 @@ func TestStyleChanceIsCappedAfterTheLengthFactor(t *testing.T) {
 	// A source that always returns a value just under 1.0 must still sometimes decline,
 	// which it cannot do if the effective chance ever reaches 1.0.
 	src := fixedSource{f: 0.999}
-	if got := Style(src, w, long, PersonaRoast, true); got != long {
+	if got := Style(src, w, long, PersonaRoast, true, AnyFiller); got != long {
 		t.Errorf("a 20-word roast reply about a named person always takes filler, so the "+
 			"chance reached 1.0: got %q", got)
 	}
@@ -180,3 +181,40 @@ type fixedSource struct{ f float64 }
 
 func (s fixedSource) Float64() float64 { return s.f }
 func (s fixedSource) IntN(n int) int   { return 0 }
+
+// TestFillerIsKeptToJoinsTheCorpusHasMade. An opener or closer is offered only when every
+// trigram across its seam with the sentence is attested; the rest would read as two
+// fragments stapled together.
+func TestFillerIsKeptToJoinsTheCorpusHasMade(t *testing.T) {
+	c := newFake()
+	c.learn(3, "a", "ngl the bird is loose")
+	c.learn(3, "b", "idk but the bird flew")
+	c.learn(3, "c", "it is loose lol")
+
+	f := AttestedFiller(c, strings.Fields("the bird is loose"))
+	if !slices.Equal(f.Openers, []string{"ngl", "idk but"}) {
+		t.Errorf("openers = %v, want the two the corpus puts before %q", f.Openers, "the bird")
+	}
+	if !slices.Equal(f.Closers, []string{"lol"}) {
+		t.Errorf("closers = %v, want only lol, which follows %q", f.Closers, "is loose")
+	}
+	if f := AttestedFiller(c, strings.Fields("nobody said this")); len(f.Openers)+len(f.Closers) != 0 {
+		t.Errorf("filler %v offered for a sentence whose edges the corpus has never joined", f)
+	}
+}
+
+// TestStyleFallsBackToTheEdgeThatHasFiller, and leaves the sentence plain when neither has
+// any, rather than reaching for an unattested one.
+func TestStyleFallsBackToTheEdgeThatHasFiller(t *testing.T) {
+	w := DefaultWeights()
+	w.StyleChance, w.StyleChanceName = 1, 1
+	const base = "the bird is loose in the server again"
+	// Always styles, and always draws the FRONT edge, which has nothing here.
+	src := fixedSource{f: 0}
+	if got := Style(src, w, base, PersonaNeutral, false, Filler{Closers: []string{"lol"}}); got != base+" lol" {
+		t.Errorf("with only a closer allowed, got %q", got)
+	}
+	if got := Style(src, w, base, PersonaNeutral, false, Filler{}); got != base {
+		t.Errorf("with no filler allowed, got %q", got)
+	}
+}

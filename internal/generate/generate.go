@@ -47,10 +47,10 @@ import (
 // Options are the dials this path reads, all of them from the environment via
 // internal/config.
 //
-// The thirteen logit weights are NOT here, deliberately: they are only meaningful relative
-// to each other and an operator has no instrument to judge them, so they are constants in
-// internal/markov tuned by reading golden samples. These are the dials SPEC.md section 5.3
-// says belong to the operator.
+// The logit weights are not configuration: they are only meaningful relative to each other
+// and an operator has no instrument to judge them, so they are constants in internal/markov
+// tuned by reading golden samples and replay. Weights exists for tools/replay, which tries a
+// candidate set against real text; production leaves it nil.
 type Options struct {
 	MaxNGram           int
 	MinWords           int
@@ -65,6 +65,17 @@ type Options struct {
 	SoloMaxOrder       int
 	PromptRelevance    float64
 	RoastChance        float64
+
+	// Weights overrides markov.DefaultWeights when set. tools/replay only.
+	Weights *markov.Weights
+}
+
+// weights is the logit set this generator uses.
+func (o Options) weights() markov.Weights {
+	if o.Weights != nil {
+		return *o.Weights
+	}
+	return markov.DefaultWeights()
 }
 
 // Params maps the configured dials onto the engine's.
@@ -277,7 +288,6 @@ func (g *Generator) Sentence(req Request) (string, Outcome, error) {
 	ctx := newContext(req)
 
 	var (
-		sentence        []string
 		recognizedNames []string
 		empty           bool
 
@@ -286,6 +296,10 @@ func (g *Generator) Sentence(req Request) (string, Outcome, error) {
 		// a description of the text it is about to send rather than of an attempt that lost.
 		bestTrace *markov.Trace
 		tries     int
+		fill      markov.Filler
+
+		// best is the attempt kept: see markov.Attempt.Beats.
+		best markov.Attempt
 	)
 
 	// ONE read transaction for the whole attempt, and genuinely one: everything inside
@@ -322,6 +336,8 @@ func (g *Generator) Sentence(req Request) (string, Outcome, error) {
 		// Attempts are cheap: they share this transaction, and the corpus reads they repeat
 		// are the ones storage has cheap answers for.
 		const attempts = 3
+		// The seed candidates, collected by the first attempt and drawn from by each.
+		var pool *markov.SeedPool
 		for i := range attempts {
 			// A trace per attempt, kept only if this attempt wins. Sharing one across all
 			// three would describe a sentence nobody saw: the re-seeds that lost are
@@ -333,18 +349,21 @@ func (g *Generator) Sentence(req Request) (string, Outcome, error) {
 			}
 			tries = i + 1
 
-			words, found := g.attempt(r, promptWords, ctx, prompt, roast, attemptTrace)
-			if len(words) > len(sentence) {
-				sentence, recognizedNames, bestTrace = words, found, attemptTrace
+			words, found, ended := g.attempt(r, promptWords, ctx, prompt, roast, attemptTrace, &pool)
+			if a := (markov.Attempt{Words: words, Ended: ended}); a.Beats(best, g.opts.MinWords) {
+				best, recognizedNames, bestTrace = a, found, attemptTrace
 			}
-			if len(sentence) >= g.opts.MinWords {
+			if best.Finished(g.opts.MinWords) {
 				break
 			}
 			if i == attempts-1 {
 				log.Printf("[INFO] generation reached only %d words in %d attempts for prompt %q",
-					len(sentence), attempts, prompt)
+					len(best.Words), attempts, prompt)
 			}
 		}
+		// The filler this sentence's edges allow, read here because Style runs after the
+		// transaction closes (it follows CleanSentence).
+		fill = markov.AttestedFiller(r, best.Words)
 		return nil
 	})
 	// The trace is filled in before every early return below, so a silent outcome is
@@ -368,18 +387,17 @@ func (g *Generator) Sentence(req Request) (string, Outcome, error) {
 	// Below two words there is nothing worth posting. One word is not a punchy reply, it is
 	// a reply that looks broken, and silence is indistinguishable from the bot choosing not
 	// to answer, which it does all the time anyway.
-	if len(sentence) < 2 {
+	if len(best.Words) < 2 {
 		return "", TooShort, nil
 	}
 
-	final := strings.Join(sentence, " ")
+	final := strings.Join(best.Words, " ")
 	final = strings.ReplaceAll(final, markov.EndToken, "")
 	final = text.CleanSentence(final, emoji)
 
 	// The persona post-pass. One mechanism with the in-sampler lexicon bias, rather than
-	// two independent coin flips (finding G6), and its insertion point comes from a
-	// triangular draw concentrated mid-sentence, because a flat draw over the interior put
-	// filler at the edges where an interjection reads as a typo.
+	// two independent coin flips (finding G6): filler at an edge, from the set the corpus
+	// attests beside this sentence.
 	persona := markov.PersonaNeutral
 	if roast {
 		persona = markov.PersonaRoast
@@ -387,13 +405,15 @@ func (g *Generator) Sentence(req Request) (string, Outcome, error) {
 	// g.source() rather than the nil that used to be here. Style draws twice, for whether to
 	// add filler at all and for where to put it, so a literal nil meant the visible half of
 	// the persona was unpinnable even when every other draw was seeded.
-	return markov.Style(g.source(), markov.DefaultWeights(), final, persona, len(recognizedNames) > 0), Produced, nil
+	return markov.Style(g.source(), g.opts.weights(), final, persona, len(recognizedNames) > 0, fill), Produced, nil
 }
 
 // attempt drives one sentence out of the engine and returns it with the names it
-// recognized in the prompt.
-func (g *Generator) attempt(r *storage.Reader, promptWords []string, ctx steerContext, prompt string, roast bool, tr *markov.Trace) ([]string, []string) {
+// recognized in the prompt, and whether the walk ended by choosing the sentinel. pool is the
+// seed candidates shared by every attempt at this prompt, collected on first use.
+func (g *Generator) attempt(r *storage.Reader, promptWords []string, ctx steerContext, prompt string, roast bool, tr *markov.Trace, pool **markov.SeedPool) ([]string, []string, bool) {
 	engine := markov.New(r, g.opts.Params(), g.src)
+	engine.SetWeights(g.opts.weights())
 
 	var recognized []string
 	// BOTH SPELLINGS are collected, and that is the point rather than belt and braces. The
@@ -486,12 +506,15 @@ func (g *Generator) attempt(r *storage.Reader, promptWords []string, ctx steerCo
 		NameTokens:     nameTokens,
 		Trace:          tr,
 	}
-	seed := engine.Seed(seedIn)
+	if *pool == nil {
+		*pool = engine.Pool(seedIn)
+	}
+	seed := engine.SeedFrom(*pool, tr)
 	if seed == "" {
 		// The corpus offered nothing. A prompt word beats a sentinel: at worst it echoes,
 		// and at best it has continuations the seed tiers happened not to rank.
 		if len(promptWords) == 0 {
-			return nil, recognized
+			return nil, recognized, false
 		}
 		seed = promptWords[0]
 	}
@@ -525,7 +548,6 @@ func (g *Generator) attempt(r *storage.Reader, promptWords []string, ctx steerCo
 	step := &markov.Step{
 		Prefix:        append([]string{}, words...),
 		Sentence:      append([]string{}, words...),
-		Prompt:        prompt,
 		PromptSet:     wordSet(promptWords),
 		RecentWeights: recentWeights,
 		Used:          make(map[string]int, length.Max),
@@ -544,78 +566,11 @@ func (g *Generator) attempt(r *storage.Reader, promptWords []string, ctx steerCo
 		step.Used[w]++
 	}
 
-	// chose records whether the sentence ended because the model picked the end sentinel, as
-	// opposed to running out of chain or hitting the cap. TrimDangling takes it because the
-	// two endings are different claims: somebody really did end a message on that word, which
-	// is evidence, whereas a sentence that merely stopped is not. It trims a trailing
-	// preposition either way, because that attestation was about a construction the composite
-	// key layout does not record.
-	chose := false
-
-	for !length.Done(len(step.Sentence)) {
-		if len(step.Prefix) == 0 {
-			break
-		}
-		step.Position = length.Progress(len(step.Sentence))
-
-		next, err := engine.Next(step)
-		if err != nil {
-			log.Printf("[WARN] generation step failed: %v", err)
-			break
-		}
-
-		if next == markov.EndToken {
-			// Unconditional. The floor lives in the length model as a logit penalty, so
-			// there is no discard-and-retry here: if the model chose to end despite that
-			// penalty, the alternatives were worse, and overriding it would put the
-			// decision back in two places.
-			chose = true
-			break
-		}
-
-		if next == "" {
-			// A dead end. Either the prefix has no continuation, or the author-diversity
-			// gate refused everything that did, which on a young corpus is the common case
-			// and is the gate working.
-			//
-			// Jump decides for itself whether jumping is worth it here, and often it is not:
-			// a jump appends a word with no n-gram relationship to the one before it, so the
-			// join is guaranteed rough. Its bounds live in the engine because the golden
-			// harness makes the same call and the two must not disagree.
-			jump := engine.Jump(seedIn, step)
-			if jump == "" {
-				break
-			}
-			next = jump
-		}
-
-		step.Sentence = append(step.Sentence, next)
-		lower := text.LowerExceptURLs(next)
-		step.Used[lower]++
-		step.Ngrams[lower] = struct{}{}
-		if len(step.Sentence) >= 2 {
-			step.Ngrams[text.LowerExceptURLs(strings.Join(step.Sentence[len(step.Sentence)-2:], " "))] = struct{}{}
-		}
-		if len(step.Sentence) >= 3 {
-			step.Ngrams[text.LowerExceptURLs(strings.Join(step.Sentence[len(step.Sentence)-3:], " "))] = struct{}{}
-		}
-
-		step.Prefix = append(step.Prefix, next)
-		if len(step.Prefix) > g.opts.MaxNGram-1 {
-			step.Prefix = step.Prefix[1:]
-		}
+	chose, err := engine.Walk(step, seedIn)
+	if err != nil {
+		log.Printf("[WARN] generation step failed: %v", err)
 	}
-
-	if tr != nil {
-		// Jumps is copied from the Step rather than counted here or in Jump, because
-		// Step.Jumps is already the authority the bounds are enforced against and a second
-		// counter is a second thing that can disagree with it.
-		tr.Jumps = step.Jumps
-		tr.ChoseEnd = chose
-	}
-
-	step.Sentence = markov.TrimDangling(step.Sentence, chose)
-	return step.Sentence, recognized
+	return step.Sentence, recognized, chose
 }
 
 // wordSet builds a normalized presence set.

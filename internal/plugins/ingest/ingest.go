@@ -52,8 +52,8 @@ type Options struct {
 	// BatchDelay paces the pages.
 	BatchDelay time.Duration
 
-	// Learn is the channels read (PEREGRINE_LEARN_CHANNELS).
-	Learn channels.Learned
+	// Learn is the channels read: each guild's learn list.
+	Learn channels.LearnSet
 }
 
 // Service is the feature.
