@@ -94,7 +94,7 @@ func leaderboardEmbed(wins, chat, gold leaderboard.Board, nextReset time.Time, f
 				// ranks by: two columns of bare integers under one heading invite the reading
 				// that they are comparable, and a column of points labelled "wins" invites the
 				// worse reading that somebody with 12 has won twelve games.
-				Name:  "scramble · points",
+				Name:  "games · points",
 				Value: renderBoard(wins, "points", width),
 				// Inline, so the two boards sit side by side on a desktop and stack on a
 				// phone. That is the whole reason this is a field pair rather than one long
@@ -113,7 +113,7 @@ func leaderboardEmbed(wins, chat, gold leaderboard.Board, nextReset time.Time, f
 	}
 	if gold.Players > 0 {
 		e.Fields = append(e.Fields, discord.EmbedField{
-			Name:   "wheel · gold (all time)",
+			Name:   "gold (all time)",
 			Value:  renderBoard(gold, "gold", width),
 			Inline: new(true),
 		})

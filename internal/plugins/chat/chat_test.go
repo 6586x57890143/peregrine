@@ -105,8 +105,8 @@ type fakeGames struct {
 	consume    bool
 }
 
-func (g *fakeGames) Shoot(string, string, string) { g.shots++ }
-func (g *fakeGames) AutoStart(string, string)     {}
+func (g *fakeGames) Play(string, string, string, string, string) { g.shots++ }
+func (g *fakeGames) AutoStart(string, string)                    {}
 func (g *fakeGames) IsAnswer(_, content string) bool {
 	return content == "703"
 }
@@ -391,11 +391,11 @@ func hasSuccessors(t *testing.T, s *storage.Store, prefix string) bool {
 // not reacted to. That is a convenience rather than the protection (the protection is inside
 // the learn path), but the ordering is still behaviour.
 //
-// The one step before it is quickdraw, which only reads the message's time: "say anything" is a
-// shot even when the corpus refuses what was said, and it never consumes.
+// The one step before it is play: "say anything" is a quickdraw shot and a fuse word is a play
+// even when the corpus refuses what was said. It never consumes.
 func TestTheLearnGateRunsFirst(t *testing.T) {
-	if steps[0].name != "quickdraw" || steps[1].name != "learn-gate" {
-		t.Errorf("steps start %q, %q; want quickdraw then learn-gate: a message the corpus refuses "+
+	if steps[0].name != "play" || steps[1].name != "learn-gate" {
+		t.Errorf("steps start %q, %q; want play then learn-gate: a message the corpus refuses "+
 			"should not be replied to or reacted to either", steps[0].name, steps[1].name)
 	}
 }

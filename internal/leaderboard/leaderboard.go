@@ -173,6 +173,20 @@ func (l *Leaderboard) AddWin(userID, username string, solveTime time.Duration, p
 	l.lastWinner = userID
 }
 
+// AddPoints records points for a placing that was not the win. It leaves wins, streaks and the
+// last winner alone: coming second must not end the run of whoever came first.
+func (l *Leaderboard) AddPoints(userID, username string, points int) {
+	if points <= 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.scores[userID]
+	e.UserID, e.Username = userID, username
+	e.Points += points
+	l.scores[userID] = e
+}
+
 // AddGold records gold banked in a wheel match.
 //
 // It touches Gold and the name and nothing else. In particular it does not move lastWinner:

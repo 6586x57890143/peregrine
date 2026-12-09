@@ -10,6 +10,7 @@ import (
 
 	"github.com/6586x57890143/skua/game"
 	"github.com/6586x57890143/skua/game/mental"
+	"github.com/6586x57890143/skua/game/party"
 	"github.com/6586x57890143/skua/game/scramble"
 )
 
@@ -60,13 +61,25 @@ func (s *Service) pool() []poolGame {
 	puzzle := func(kind string) func(string, string) bool {
 		return func(_, channelID string) bool { return s.startPuzzle(channelID, kind) }
 	}
-	return []poolGame{
+	games := []poolGame{
 		{name: gameScramble, sub: subWordgame, on: s.scrambleOn, live: s.manager.Playing, auto: puzzle("")},
 		{name: gameMath, sub: gameMath, on: s.mathOn, live: s.manager.Playing, auto: puzzle(gameMath)},
 		{name: quickdrawCommandName, sub: quickdrawCommandName, on: s.quickdrawOn, live: s.quickdrawLive,
 			auto: s.houseRound, ready: s.houseReady},
 		{name: gameWheel, sub: wheelCommandName, on: s.wheelOn, live: s.wheelLive},
 	}
+	for _, p := range partyGames {
+		games = append(games, poolGame{
+			name: p.name, sub: p.name,
+			on:   func() bool { return s.partyOn(p.name) },
+			live: func(channelID string) bool { return s.partyLive(channelID) == p.name },
+			auto: func(guildID, channelID string) bool {
+				up, err := s.openParty(guildID, channelID, p.name)
+				return up && err == nil
+			},
+		})
+	}
+	return games
 }
 
 func (s *Service) scrambleOn() bool { return s.opts.Enabled && s.manager.Available() }
@@ -134,9 +147,9 @@ func (s *Service) noteStart(channelID, name string) {
 		return
 	}
 	// Losing an entry costs at most one early or repeated game, so the oldest goes.
-	oldest := channelID
+	oldest := ""
 	for ch, l := range s.started {
-		if l.at.Before(s.started[oldest].at) {
+		if ch != channelID && (oldest == "" || l.at.Before(s.started[oldest].at)) {
 			oldest = ch
 		}
 	}
@@ -277,21 +290,26 @@ func (s *Service) startPuzzle(channelID, kind string) bool {
 	return true
 }
 
-// answerGrace is how long after a math puzzle ends a bare number is still taken for an answer
-// to it: the runners-up in a race hit enter just after the winner.
+// answerGrace is how long after a game ends a message shaped like an answer is still taken for
+// one: the runners-up in a race hit enter just after the winner.
 const answerGrace = 15 * time.Second
 
-// IsAnswer reports whether a message is a bare number typed at a math puzzle. Chat does not
-// learn those: a scramble's guess is a word somebody said, and "703" is not.
+// IsAnswer reports whether a message is only an answer: a bare number typed at math or closest,
+// or a code at flash. Chat does not learn those. A scramble's guess and a fuse's word are words
+// somebody said, and "703" is not.
 func (s *Service) IsAnswer(channelID, content string) bool {
-	if _, ok := game.Number(content); !ok || !s.mathOn() {
-		return false
+	is := func(name string) bool {
+		if name == gameMath {
+			_, ok := game.Number(content)
+			return ok
+		}
+		return party.Attempt(name, content)
 	}
-	if kind, live := s.manager.LiveKind(channelID); live && kind == gameMath {
+	if kind, live := s.manager.LiveKind(channelID); live && is(puzzleName(kind)) || is(s.partyLive(channelID)) {
 		return true
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	last := s.started[channelID]
-	return last.over == gameMath && time.Since(last.ended) < answerGrace
+	s.mu.Unlock()
+	return time.Since(last.ended) < answerGrace && is(last.over)
 }

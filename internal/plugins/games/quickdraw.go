@@ -432,10 +432,12 @@ func (s *Service) handleQuickdrawButton(i *discordguard.Interaction) {
 	}
 }
 
-// Shoot is chat's way in: every guild message, before the learn gate, because a shot is a
-// timestamp and not something to learn, and "say anything" includes what the corpus refuses.
-func (s *Service) Shoot(channelID, messageID, authorID string) {
+// Play is chat's way in: every guild message, before the learn gate, because a shot is a
+// timestamp and not something to learn, "say anything" includes what the corpus refuses, and so
+// does a word list: fuse takes "cracker", and the gate does not.
+func (s *Service) Play(channelID, messageID, content, authorID, displayName string) {
 	s.shootByMessage(channelID, messageID, authorID)
+	s.partySay(channelID, messageID, content, authorID, displayName)
 }
 
 // houseReady is whether a guild's purse cooldown has passed.

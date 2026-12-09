@@ -298,7 +298,7 @@ func TestTheGoldColumnAppearsOnlyWhenSomebodyHasGold(t *testing.T) {
 	payWallet(t, s, testGuild, flake(701), 5600)
 	s.postLeaderboard(testGuild, "c1", flake(700))
 	fields := guard.posted()[1].Fields
-	if len(fields) != 3 || fields[2].Name != "wheel · gold (all time)" || fields[2].Inline == nil || !*fields[2].Inline {
+	if len(fields) != 3 || fields[2].Name != "gold (all time)" || fields[2].Inline == nil || !*fields[2].Inline {
 		t.Fatalf("fields %+v", fields)
 	}
 	// Three columns narrow every name, because three 16-rune names side by side wrap.

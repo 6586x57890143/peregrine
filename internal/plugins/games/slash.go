@@ -16,6 +16,7 @@ import (
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/snowflake/v2"
 
+	"github.com/6586x57890143/skua/game/party"
 	"github.com/6586x57890143/skua/game/quickdraw"
 	"github.com/6586x57890143/skua/game/scramble"
 )
@@ -116,7 +117,10 @@ const (
 )
 
 // offered is which games' commands exist.
-type offered struct{ scramble, math, quickdraw, wheel bool }
+type offered struct {
+	scramble, math, quickdraw, wheel bool
+	party                            []string
+}
 
 // definitions is what gets registered.
 //
@@ -154,7 +158,7 @@ func definitions(on offered) []discord.ApplicationCommandCreate {
 			Contexts:    guildOnly,
 		})
 	}
-	if on == (offered{}) {
+	if !on.scramble && !on.math && !on.quickdraw && !on.wheel && len(on.party) == 0 {
 		return defs
 	}
 	game := discord.SlashCommandCreate{Name: commandName, Description: "Start a game", Contexts: guildOnly}
@@ -187,6 +191,13 @@ func definitions(on offered) []discord.ApplicationCommandCreate {
 				},
 			},
 		})
+	}
+	for _, p := range partyGames {
+		if slices.Contains(on.party, p.name) {
+			game.Options = append(game.Options, discord.ApplicationCommandOptionSubCommand{
+				Name: p.name, Description: p.about,
+			})
+		}
 	}
 	return append(defs, game, configCommand(on.wheel))
 }
@@ -279,7 +290,7 @@ func (s *Service) registerCommands() {
 		return
 	}
 	defs := definitions(offered{scramble: s.opts.Enabled, math: s.mathOn(),
-		quickdraw: s.quickdrawOn(), wheel: s.wheelOn()})
+		quickdraw: s.quickdrawOn(), wheel: s.wheelOn(), party: s.opts.Party})
 	if s.opts.Learning != nil {
 		defs = append(defs, learnCommand())
 	}
@@ -343,6 +354,8 @@ func (s *Service) route(i *discordguard.Interaction) {
 				handle = s.handleWheel
 			case quickdrawCommandName:
 				handle = s.handleQuickdraw
+			case party.Fuse, party.Dive, party.Flash, party.Closest:
+				handle = s.handleParty
 			default:
 				// A subcommand this build does not register: a client with a stale command
 				// list, since registration is a bulk overwrite and propagation is not instant.
@@ -373,6 +386,8 @@ func (s *Service) route(i *discordguard.Interaction) {
 			handle = s.handleWheelButton
 		case strings.HasPrefix(name, qdPrefix+":"):
 			handle = s.handleQuickdrawButton
+		case strings.HasPrefix(name, partyPrefix+":"):
+			handle = s.handlePartyButton
 		case strings.HasPrefix(name, learnPrefix+":"):
 			handle = s.handleLearnSelect
 		}

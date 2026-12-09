@@ -25,13 +25,14 @@ Two voices, and they must not be confused.
   game card are the point; a refusal, an acknowledgement and a wallet are not.
 - **Puzzles are plain messages**: an H2 scramble header, the mask outside backticks, deadpan
   chrome. They are posted and deleted often, and a plain message is the lightest thing that
-  reads well on a phone. Math looks the same, with its hints as lines under the sum.
+  reads well on a phone. Math looks the same, with its hints as lines under the sum, and so do
+  fuse, flash and closest.
 - **A game cleans up after itself.** One that never started is deleted at once; a result stays
   for `PEREGRINE_WORDGAME_ANNOUNCE_TTL`, then goes.
 - **Records are embeds**: the leaderboard and the wheel card. The wheel's strip art is a PNG
   served from `PEREGRINE_WHEEL_ASSET_URL`, never uploaded.
 - **Panels are Components V2 containers**, per DESIGN.md, sent through the guard's card
-  methods: the quickdraw card, `/wordgame-config` and `/peregrine-config`. A game whose state changes in place is one
+  methods: the quickdraw and dive cards, `/wordgame-config` and `/peregrine-config`. A game whose state changes in place is one
   card edited, never a new post per state. Quickdraw's draw changes three things at once (the
   heading, the accent and the fire button's colour), because it is the moment the game is.
 

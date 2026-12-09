@@ -36,6 +36,7 @@ import (
 	"github.com/6586x57890143/peregrine/internal/core"
 	"github.com/6586x57890143/peregrine/internal/names"
 	"github.com/6586x57890143/peregrine/internal/storage"
+	"github.com/6586x57890143/skua/game/party"
 	"github.com/6586x57890143/skua/game/quickdraw"
 	"github.com/6586x57890143/skua/game/scramble"
 	"github.com/6586x57890143/skua/game/wheel"
@@ -166,6 +167,8 @@ type Options struct {
 
 	// Math turns on /game math.
 	Math bool
+	// Party is which of fuse, dive, flash and closest are on.
+	Party []string
 	// Refused reports whether the blocklist would drop a message. A puzzle whose answer it drops
 	// can't be won: the normalizer reads digits as letters, so "480" can match a word rule. Nil
 	// refuses nothing.
@@ -232,6 +235,11 @@ type Service struct {
 	startMu sync.Mutex
 	started map[string]lastStart
 
+	// parties runs fuse, dive, flash and closest; rooms, under mu, is where each round is being
+	// shown, and holds exactly the channels parties does.
+	parties *party.Host
+	rooms   map[uint64]partyRoom
+
 	// The wheel's per-channel bookkeeping, under mu, both bounded by the live matches because
 	// every exit from a match goes through finishWheel or the abandon path, which delete both.
 	// wheelPostedAt is when the current card went up, for the repost decision; wheelPaintFails
@@ -257,6 +265,8 @@ func New(corpora *storage.Set, guard Guard, manager *scramble.Manager, wheels *w
 		counter: counter, resolver: resolver, members: members, opts: opts,
 		guilds:          map[string]*guildState{},
 		started:         map[string]lastStart{},
+		parties:         party.NewHost(maxParties, nil),
+		rooms:           map[uint64]partyRoom{},
 		wheelPostedAt:   map[string]time.Time{},
 		wheelPaintFails: map[string]int{},
 		draws:           quickdraw.New(quickdraw.Rules{}, nil),
@@ -333,6 +343,14 @@ func (s *Service) Start(ctx context.Context) error {
 			Name:  "quickdraw-sweep",
 			Every: quickdrawTick,
 			Fn:    func(context.Context) { s.quickdrawSweep() },
+		})
+	}
+
+	if len(s.opts.Party) > 0 {
+		loops = append(loops, core.Loop{
+			Name:  "party-sweep",
+			Every: partyTick,
+			Fn:    func(context.Context) { s.partySweep() },
 		})
 	}
 
@@ -422,16 +440,20 @@ func (s *Service) Shutdown(ctx context.Context) error {
 // one share its budget, and a long announcement TTL can leave a lot waiting.
 const drainFor = 2 * time.Second
 
-// drain takes live puzzles and waiting results down, as many as fit. Live ones last in and first
-// out: a dead puzzle is worse to leave than an old result. In a goroutine because a delete
+// drain takes live games and waiting results down, as many as fit. Live ones last in and first
+// out: a dead game is worse to leave than an old result. In a goroutine because a delete
 // takes no context and can sit out a rate limit.
 func (s *Service) drain(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, drainFor)
 	defer cancel()
+	gone := s.manager.Drain()
+	for ch, msg := range s.partyMessages() {
+		gone = append(gone, scramble.PendingDelete{ChannelID: ch, MessageID: msg})
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for _, p := range slices.Backward(s.manager.Drain()) {
+		for _, p := range slices.Backward(gone) {
 			if ctx.Err() != nil {
 				return
 			}

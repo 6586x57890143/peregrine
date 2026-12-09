@@ -9,14 +9,20 @@ state, not a history (that is git log).
 
 ## Last change
 
-**One pool of games, math, and games that clean up.** `PEREGRINE_GAMES` (default
-`scramble,math,quickdraw`) replaces the three enable flags (one still set to false keeps its game
+**Fuse, dive, flash and closest.** Four games anybody joins by playing, each two minutes or less
+unless a fuse chain keeps going, in `/game` and in the pool (`skua/game` `game/v0.4.0`, package
+`party`). They pay 1 to 5 weekly points and only with two players in the round. The leaderboard's
+columns are now games, chat and gold. Deliberately not done: antes on them, an again button,
+per-server game lists.
+
+**One pool of games, math, and games that clean up.** `PEREGRINE_GAMES` (default:
+all but the wheel) replaces the three enable flags (one still set to false keeps its game
 off until the new variable is set). A busy channel gets one roll for one game from the pool, never two at once and never the same one
 twice running; interval mode draws from the same pool. `/game math [count]` is generated mental
 arithmetic with three worked hints (`skua/game` `game/v0.3.0`). Quickdraw deletes a lobby nobody
 joined, clears a result after the announcement TTL, shows second and third, and has an **again**
 button; its lobby closes 10 s after a second player joins. The wheel is off and whole: name it in
-`PEREGRINE_GAMES` to bring it back. Next: fuse, dive, flash and closest, engines first in skua.
+`PEREGRINE_GAMES` to bring it back.
 
 **Quickdraw starts itself and plays for gold.** A busy channel (the word game's activity
 threshold and trigger chance) now gets a free house round with a 50 gold purse for the winner,
@@ -96,7 +102,8 @@ it: the invite and the Message Content intent are synced from code at boot (`cor
 3. **Each server picks its learn channels** with `/peregrine-config`; until then the stopgap env
    list applies, and the new server (created 2026-11-26) has learned almost nothing.
 4. **`tools/replay` covers one guild.** The second guild's corpus has not been replayed.
-5. **Unverified live:** a math puzzle and a math run, quickdraw cards disappearing, the again
+5. **Unverified live:** a round of each party game with two accounts (the pace of dive's edits and
+   of a late fuse above all), a math puzzle and a math run, quickdraw cards disappearing, the again
    button, `/peregrine-config` (the select saving, the panel repainting), and a house round opening in a busy channel, a quickdraw round with two accounts (a false start, a fair win, a bounty
    claim, wallets after a restart). **After the port:** a chat reply and learn, ingest resuming, a scramble round,
    leaderboard paging, and REST calls per minute (names must not fall back to `GetMember` on the
