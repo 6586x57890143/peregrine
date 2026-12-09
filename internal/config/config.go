@@ -778,16 +778,22 @@ var defaultGames = []string{GameScramble, GameMath, GameQuickdraw}
 // HasGame reports whether a game is on.
 func (c *Config) HasGame(name string) bool { return slices.Contains(c.Games, name) }
 
-// RetiredSet returns the switches PEREGRINE_GAMES replaced that are still set.
-//
-// Warned about rather than refused, unlike the renamed repair variables: those asked for work
-// that would silently not happen, where these mostly say "on" about a game that is on, and a
-// bot that will not start over one is the worse outcome.
+// retiredSwitches are the variables PEREGRINE_GAMES replaced, and the games each one covered.
+var retiredSwitches = []struct {
+	key   string
+	games []string
+}{
+	{"PEREGRINE_ENABLE_WORD_GAMES", []string{GameScramble, GameMath}},
+	{"PEREGRINE_ENABLE_QUICKDRAW", []string{GameQuickdraw}},
+	{"PEREGRINE_ENABLE_WHEEL", []string{GameWheel}},
+}
+
+// RetiredSet returns the retired switches that are still set, for a startup warning.
 func RetiredSet() []string {
 	var out []string
-	for _, key := range []string{"PEREGRINE_ENABLE_QUICKDRAW", "PEREGRINE_ENABLE_WHEEL", "PEREGRINE_ENABLE_WORD_GAMES"} {
-		if strings.TrimSpace(os.Getenv(key)) != "" {
-			out = append(out, key)
+	for _, sw := range retiredSwitches {
+		if strings.TrimSpace(os.Getenv(sw.key)) != "" {
+			out = append(out, sw.key)
 		}
 	}
 	return out
@@ -955,11 +961,21 @@ func (l *loader) csv(key string) []string {
 
 // games is a csv of game names. Unset is the default set and "none" is no games; a name nobody
 // knows is an error, or a typo would read as a game being switched off.
+//
+// Unset, a retired switch that says off still takes its games out: an upgrade must not start
+// posting games somebody had turned off. One that says on adds nothing, which is how the wheel
+// retires.
 func (l *loader) games(key string) []string {
 	names := l.csv(key)
 	switch {
 	case len(names) == 0:
-		return slices.Clone(defaultGames)
+		names = slices.Clone(defaultGames)
+		for _, sw := range retiredSwitches {
+			if strings.TrimSpace(os.Getenv(sw.key)) != "" && !l.boolVal(sw.key, true) {
+				names = slices.DeleteFunc(names, func(n string) bool { return slices.Contains(sw.games, n) })
+			}
+		}
+		return names
 	case len(names) == 1 && names[0] == "none":
 		return nil
 	}

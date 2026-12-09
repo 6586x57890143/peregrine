@@ -166,6 +166,10 @@ type Options struct {
 
 	// Math turns on /game math.
 	Math bool
+	// Refused reports whether the blocklist would drop a message. A puzzle whose answer it drops
+	// can't be won: the normalizer reads digits as letters, so "480" can match a word rule. Nil
+	// refuses nothing.
+	Refused func(text string) bool
 
 	// Quickdraw turns on /game quickdraw.
 	Quickdraw bool
@@ -403,14 +407,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	s.mu.Unlock()
 
 	// Messages last: a dead puzzle left in a channel is untidy, a lost board is a lost week.
-	defer func() {
-		for _, p := range s.manager.Drain() {
-			if ctx.Err() != nil {
-				return
-			}
-			s.guard.Delete(p.ChannelID, p.MessageID)
-		}
-	}()
+	defer s.drain(ctx)
 
 	var firstErr error
 	for _, guildID := range loaded {
@@ -419,6 +416,32 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// drainFor bounds how long a shutdown spends deleting messages. The services stopped after this
+// one share its budget, and a long announcement TTL can leave a lot waiting.
+const drainFor = 2 * time.Second
+
+// drain takes live puzzles and waiting results down, as many as fit. Live ones last in and first
+// out: a dead puzzle is worse to leave than an old result. In a goroutine because a delete
+// takes no context and can sit out a rate limit.
+func (s *Service) drain(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, drainFor)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, p := range slices.Backward(s.manager.Drain()) {
+			if ctx.Err() != nil {
+				return
+			}
+			s.guard.Delete(p.ChannelID, p.MessageID)
+		}
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // Guess handles a message that might solve the live puzzle, and reports whether it did.
@@ -436,6 +459,7 @@ func (s *Service) Guess(guildID, channelID, messageID, content, authorID, displa
 	if !solved {
 		return false
 	}
+	s.noteEnd(channelID, puzzleName(won.Kind))
 
 	// Through the guard, which matters for a reason that is not obvious: the winner's
 	// nickname is interpolated into this string, and a nickname is user-controlled text that
@@ -492,7 +516,9 @@ func (s *Service) Guess(guildID, channelID, messageID, content, authorID, displa
 // thing this message exists to prevent. A run ending badly is the ending most likely to leave
 // people wondering whether the bot broke.
 func (s *Service) finishRun(channelID string, rounds int) {
-	s.guard.Send(channelID, gauntletDoneMessage(rounds, s.manager.TakeRunTally(channelID)))
+	if msg, ok := s.guard.Send(channelID, gauntletDoneMessage(rounds, s.manager.TakeRunTally(channelID))); ok {
+		s.manager.DeleteLater(channelID, msg.ID.String())
+	}
 }
 
 // Command handles !wordgame and !leaderboard, and reports whether it recognized one.
@@ -883,6 +909,7 @@ func (s *Service) sweep() {
 	}
 
 	for _, g := range s.manager.Expired() {
+		s.noteEnd(g.ChannelID, puzzleName(g.Kind))
 		if announcement, ok := s.guard.Send(g.ChannelID, timeoutMessage(g)); ok {
 			s.manager.DeleteLater(g.ChannelID, announcement.ID.String())
 		}

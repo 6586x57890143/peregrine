@@ -30,10 +30,13 @@ var errPlaying = errors.New("another game is running in this channel")
 // maxStarted bounds the per-channel cooldowns.
 const maxStarted = 500
 
-// lastStart is the last game a channel had and when it began.
+// lastStart is the last game a channel had and when it began, and the last one to end there and
+// when, which may be an earlier one.
 type lastStart struct {
-	at   time.Time
-	game string
+	at    time.Time
+	game  string
+	ended time.Time
+	over  string
 }
 
 // poolGame is one game.
@@ -114,19 +117,19 @@ func (s *Service) claim(channelID, name string, begin func() error) error {
 			return errPlaying
 		}
 	}
-	if err := begin(); err != nil {
-		return err
-	}
-	s.noteStart(channelID, name)
-	return nil
+	return begin()
 }
 
 // noteStart restarts a channel's cooldown: no game starts unasked for a window after any start.
+// Called once a game is really on, or was started unasked: an ante nobody could pay is not a
+// game, and an unasked post that was refused must not be retried on the next message.
 func (s *Service) noteStart(channelID, name string) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.started[channelID] = lastStart{at: now, game: name}
+	l := s.started[channelID]
+	l.at, l.game = now, name
+	s.started[channelID] = l
 	if len(s.started) <= maxStarted {
 		return
 	}
@@ -138,6 +141,16 @@ func (s *Service) noteStart(channelID, name string) {
 		}
 	}
 	delete(s.started, oldest)
+}
+
+// noteEnd records that a channel's game is over.
+func (s *Service) noteEnd(channelID, name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l, ok := s.started[channelID]; ok { // only known channels, so the map stays bounded
+		l.ended, l.over = time.Now(), name
+		s.started[channelID] = l
+	}
 }
 
 // AutoStart gives a busy channel a game: one roll per message, whatever the number of games.
@@ -203,6 +216,9 @@ func (s *Service) newPuzzle(channelID, kind, word string) (*scramble.Game, error
 		return s.manager.StartWord(channelID, word)
 	}
 	p := mental.New(nil)
+	for tries := 0; s.opts.Refused != nil && tries < 20 && s.opts.Refused(strconv.Itoa(p.Answer)); tries++ {
+		p = mental.New(nil)
+	}
 	return s.manager.StartPuzzle(channelID, scramble.Puzzle{
 		Kind: gameMath, Prompt: p.Prompt, Answer: strconv.Itoa(p.Answer), Hints: p.Hints,
 		Accept: func(text string) bool {
@@ -220,17 +236,27 @@ func (s *Service) claimPuzzle(channelID, kind, word string) (*scramble.Game, err
 		g, err = s.newPuzzle(channelID, kind, word)
 		return err
 	})
+	if err == nil {
+		s.noteStart(channelID, puzzleName(kind))
+	}
 	return g, err
 }
 
-// claimRun queues a run of n puzzles.
+// claimRun queues a run of n puzzles. Behind a live puzzle of its own kind it waits its turn;
+// behind another kind it is refused, like a single puzzle would be.
 func (s *Service) claimRun(channelID, kind string, n int) (int, error) {
 	var queued int
 	err := s.claim(channelID, puzzleName(kind), func() error {
+		if now, live := s.manager.LiveKind(channelID); live && now != kind {
+			return errPlaying
+		}
 		var err error
 		queued, err = s.manager.QueueKind(channelID, kind, n)
 		return err
 	})
+	if err == nil {
+		s.noteStart(channelID, puzzleName(kind))
+	}
 	return queued, err
 }
 
@@ -251,10 +277,9 @@ func (s *Service) startPuzzle(channelID, kind string) bool {
 	return true
 }
 
-// answerGrace is how long after a math puzzle starts a bare number is still taken for an
-// answer to it. Past the puzzle's own end on purpose: the runners-up in a race hit enter just
-// after the winner.
-const answerGrace = 2 * time.Minute
+// answerGrace is how long after a math puzzle ends a bare number is still taken for an answer
+// to it: the runners-up in a race hit enter just after the winner.
+const answerGrace = 15 * time.Second
 
 // IsAnswer reports whether a message is a bare number typed at a math puzzle. Chat does not
 // learn those: a scramble's guess is a word somebody said, and "703" is not.
@@ -268,5 +293,5 @@ func (s *Service) IsAnswer(channelID, content string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	last := s.started[channelID]
-	return last.game == gameMath && time.Since(last.at) < answerGrace
+	return last.over == gameMath && time.Since(last.ended) < answerGrace
 }

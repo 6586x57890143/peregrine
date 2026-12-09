@@ -235,6 +235,7 @@ func (s *Service) handleWheel(i *discordguard.Interaction) {
 		s.guard.Respond(i, "could not post there: the channel is on the ignore list, or writes are paused", true)
 		return
 	}
+	s.noteStart(i.ChannelID, gameWheel)
 	s.guard.Respond(i, "lobby's up", true)
 	log.Printf("[WHEEL] Opened a lobby in channel %s.", i.ChannelID)
 }

@@ -157,7 +157,7 @@ func run(log *slog.Logger, level *slog.LevelVar) error {
 	}
 
 	if retired := config.RetiredSet(); len(retired) > 0 {
-		log.Warn("these variables are no longer read; PEREGRINE_GAMES says which games are on",
+		log.Warn("these variables are replaced by PEREGRINE_GAMES; until it is set, one that says off keeps its game off",
 			"vars", strings.Join(retired, ", "), "games", strings.Join(cfg.Games, ","))
 	}
 

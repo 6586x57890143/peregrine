@@ -10,8 +10,8 @@ state, not a history (that is git log).
 ## Last change
 
 **One pool of games, math, and games that clean up.** `PEREGRINE_GAMES` (default
-`scramble,math,quickdraw`) replaces the three enable flags, which are ignored with a warning. A
-busy channel gets one roll for one game from the pool, never two at once and never the same one
+`scramble,math,quickdraw`) replaces the three enable flags (one still set to false keeps its game
+off until the new variable is set). A busy channel gets one roll for one game from the pool, never two at once and never the same one
 twice running; interval mode draws from the same pool. `/game math [count]` is generated mental
 arithmetic with three worked hints (`skua/game` `game/v0.3.0`). Quickdraw deletes a lobby nobody
 joined, clears a result after the announcement TTL, shows second and third, and has an **again**

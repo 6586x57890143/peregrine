@@ -806,3 +806,17 @@ func TestGames(t *testing.T) {
 		t.Error("the wheel is on by default")
 	}
 }
+
+// A game somebody had switched off stays off across the upgrade, until PEREGRINE_GAMES says.
+func TestARetiredSwitchStillTurnsAGameOff(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("PEREGRINE_ENABLE_WORD_GAMES", "false")
+	cfg, err := Load()
+	if err != nil || !slices.Equal(cfg.Games, []string{GameQuickdraw}) {
+		t.Errorf("games %v, %v; want quickdraw alone", cfg.Games, err)
+	}
+	t.Setenv("PEREGRINE_GAMES", "math")
+	if cfg, err = Load(); err != nil || !slices.Equal(cfg.Games, []string{GameMath}) {
+		t.Errorf("games %v, %v; want what PEREGRINE_GAMES names", cfg.Games, err)
+	}
+}

@@ -205,6 +205,7 @@ func registerServices(
 		Enabled:             cfg.HasGame(config.GameScramble),
 		Math:                cfg.HasGame(config.GameMath),
 		Wheel:               cfg.HasGame(config.GameWheel),
+		Refused:             func(text string) bool { return gate.BlocklistMatches(safety.Normalize(text)) },
 		Quickdraw:           cfg.HasGame(config.GameQuickdraw),
 		QuickdrawStake:      int64(cfg.QuickdrawStake),
 		QuickdrawAuto:       cfg.QuickdrawAuto,

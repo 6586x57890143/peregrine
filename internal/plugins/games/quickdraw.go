@@ -325,6 +325,7 @@ func (s *Service) openQuickdraw(i *discordguard.Interaction, stake int64, named 
 	s.mu.Lock()
 	s.qdCards[ch] = msg.ID.String()
 	s.mu.Unlock()
+	s.noteStart(i.ChannelID, quickdrawCommandName)
 	s.guard.Respond(i, "you're in; first shot after the draw wins", true)
 	return true
 }
@@ -502,6 +503,7 @@ func (s *Service) houseRound(guildID, channelID string) bool {
 		undo() // a round opened in between, or too many are running
 		return false
 	}
+	s.noteStart(channelID, quickdrawCommandName)
 	msg, ok := s.guard.SendCard(channelID, s.qdCard(ch, v.Round)...)
 	if !ok {
 		s.draws.Abort(ch) // nothing was held, so nothing to pay back

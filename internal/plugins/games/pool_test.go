@@ -216,6 +216,46 @@ func TestMathIsPlayedLikeTheScramble(t *testing.T) {
 	}
 }
 
+// What each refusal leaves behind: nothing queued, nothing on the cooldown.
+func TestARefusedStartIsNotAGame(t *testing.T) {
+	s, g := poolRig(t)
+	i := interaction(flake(500), discord.PermissionAdministrator, countOpt(5))
+	i.Sub, i.GuildID, i.ChannelID = gameMath, testGuild, qdChan
+	if _, err := s.claimPuzzle(qdChan, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.route(i)
+	if n, _ := s.manager.Gauntlet(qdChan); n != 0 || !strings.Contains(lastResponse(g).content, "already running") {
+		t.Errorf("a math run over a scramble queued %d and answered %+v", n, lastResponse(g))
+	}
+
+	s, _ = poolRig(t)
+	broke := interaction(flake(501), 0)
+	broke.GuildID, broke.ChannelID = testGuild, qdChan
+	if s.openQuickdraw(broke, 1000, true) {
+		t.Fatal("an empty wallet covered 1000")
+	}
+	if len(s.started) != 0 {
+		t.Errorf("a refused ante counts as a game: %v", s.started)
+	}
+}
+
+// An answer the blocklist would drop is never asked for.
+func TestNoPuzzleHasAnUnsayableAnswer(t *testing.T) {
+	s, _ := poolRig(t)
+	s.opts.Refused = func(answer string) bool { return len(answer)%2 == 1 }
+	for range 50 {
+		g, err := s.claimPuzzle("c1", gameMath, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(g.Word)%2 == 1 {
+			t.Fatalf("asked for %s", g.Word)
+		}
+		s.manager.Abandon("c1")
+	}
+}
+
 // A math run advances as math.
 func TestAMathRunStaysMath(t *testing.T) {
 	s, g := poolRig(t)
