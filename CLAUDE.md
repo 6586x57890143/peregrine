@@ -314,7 +314,13 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
 - A game cleans up: never started is deleted at once, a result goes through
   `manager.DeleteLater`, shutdown drains the rest. The sweep loop runs when any game is on.
 - Math is `skua/game/mental` through the scramble's `StartPuzzle`. A bare number typed at one
-  (`IsAnswer`, asked before `Guess`) is marked seen and not learned; it is never consumed.
+  or closest, or a flash code (`IsAnswer`, asked before `Guess`), is marked seen and not learned; it is never consumed.
+- **Party games** (`party.go`, engine `skua/game/party`): fuse, dive, flash, closest. Show the
+  frame the engine hands out, then `Shown` with Discord's stamp; a round's clock starts there. Only
+  whoever is showing a frame may `Close` the round (`partyDrop`). One `party-sweep` loop steps
+  every round and sends go through the dispatcher. Points need two players. Plays come through
+  chat's `play` step, before the learn gate. A frame with names in it is shown through `sayable`,
+  so one refused nickname does not end the round.
 - Every game is a `/game` subcommand (M37). `/wordgame-config`, `/leaderboard`, `/wallet` stay
   top-level. `/peregrine-config` (the learn list) lives in this plugin too, for `Authorized`. `TestTheRegisteredCommandMatchesWhatTheHandlerReads` guards registration.
   `!wordgame` still works and refuses non-admins silently in channel (logged).
@@ -350,7 +356,7 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   draw edit's Discord stamp (`guard.EditCardAt`), never arrival order; no stamp aborts the round.
   The draw edit paints the round as `Live` (the verdict's round is `Drawing`). A shot counts only
   from the steady edit's Discord stamp (`qdArmed`): earlier is lobby chat that the queue delivered
-  late, never a false start. Any message is a shot through chat's `quickdraw` step, the one step
+  late, never a false start. Any message is a shot through chat's `play` step, the one step
   before the learn gate (a refused message still fired; it never consumes). An ante is escrowed **before** the seat
   is taken and released if the join does not land; the hold is journalled in the guild's
   `quickdraw` blob in the same transaction as the wallet debit, refunded on load (a round does not

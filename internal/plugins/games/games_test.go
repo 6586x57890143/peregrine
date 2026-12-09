@@ -60,9 +60,18 @@ type fakeGuard struct {
 	refuseEdit  bool
 	acks        int
 
+	// refuseText refuses anything containing it, as the gate does a bad nickname.
+	refuseText string
+	// realIDs gives what is sent a snowflake of now, for a game that times off it.
+	realIDs bool
+
 	cards      []cardOp
 	refuseDraw bool
 	stamp      time.Time
+}
+
+func (g *fakeGuard) refused(text string) bool {
+	return g.refuseText != "" && strings.Contains(text, g.refuseText)
 }
 
 type cardEdit struct {
@@ -170,10 +179,13 @@ func (g *fakeGuard) posted() []discord.Embed {
 func (g *fakeGuard) Send(_, content string) (*discord.Message, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.refuse {
+	if g.refuse || g.refused(content) {
 		return nil, false
 	}
 	g.sent = append(g.sent, content)
+	if g.realIDs {
+		return &discord.Message{ID: snowflake.New(time.Now()) + snowflake.ID(len(g.sent))}, true
+	}
 	return &discord.Message{ID: id(870000 + len(g.sent))}, true
 }
 

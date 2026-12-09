@@ -370,7 +370,8 @@ These are the product.
   matches the whole trimmed message, so a reply that happens to start with one is still a reply.
 - **Custom emotes.** `:shortcode:` resolves against the guilds in the state cache.
 - **Games.** Word scrambles and generated mental math, both with a hint ladder and gauntlets, and
-  quickdraw (first shot after a random draw takes the pot, judged on Discord's timestamps), all
+  quickdraw (first shot after a random draw takes the pot, judged on Discord's timestamps), and
+  fuse, dive, flash and closest, which anybody joins by playing. All are
   under `/game`, on the shared bird game library (`skua/game`). `PEREGRINE_GAMES` says which are
   on; the wheel is built and off. A busy channel gets one roll a message for one game from that
   pool, and holds one game at a time.

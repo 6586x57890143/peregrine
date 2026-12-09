@@ -8,8 +8,9 @@ the server's own voice, badly and on purpose. Built on
   people have said it.
 - Two safety gates: one on what it learns, and one on everything it sends.
 - Nothing it sends can ping anyone.
-- Word scrambles, mental math, quickdraw (a reaction duel with stakes) and a weekly leaderboard.
-  A busy channel gets a game now and then; the rest are slash commands.
+- Seven quick games (scrambles, mental math, a reaction duel with stakes, word chains, a game of
+  nerve, memory and guessing) and a weekly leaderboard. A busy channel gets one now and then, or
+  start one with `/game`.
 - Writes its own invite permissions and Message Content intent to Discord at boot.
 
 Add it to a server from **https://peregrine.skua.lol**.

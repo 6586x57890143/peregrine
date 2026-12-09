@@ -27,17 +27,20 @@ type cardOp struct {
 func (g *fakeGuard) SendCard(_ string, card ...discord.LayoutComponent) (*discord.Message, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.refuse {
+	if g.refuse || g.refused(cardText(card)) {
 		return nil, false
 	}
 	g.cards = append(g.cards, cardOp{"send", "", cardText(card)})
+	if g.realIDs {
+		return &discord.Message{ID: snowflake.New(time.Now()) + snowflake.ID(len(g.cards))}, true
+	}
 	return &discord.Message{ID: id(890000 + len(g.cards))}, true
 }
 
 func (g *fakeGuard) EditCard(_, messageID string, card ...discord.LayoutComponent) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.refuse {
+	if g.refuse || g.refused(cardText(card)) {
 		return false
 	}
 	g.cards = append(g.cards, cardOp{"edit", messageID, cardText(card)})
@@ -268,7 +271,7 @@ func TestAMessageIsAShot(t *testing.T) {
 	r.open(alice, 0)
 	r.press(bob, qdJoin, time.Now())
 	stamp := r.draw()
-	r.s.Shoot(qdChan, snowflake.New(stamp.Add(250*time.Millisecond)).String(), bob)
+	r.s.Play(qdChan, snowflake.New(stamp.Add(250*time.Millisecond)).String(), "bang", bob, "bob")
 	r.settle()
 	if c := r.g.lastCard(); !strings.Contains(c.text, "wins") || !strings.Contains(c.text, "250 ms") {
 		t.Errorf("a message shot did not win: %+v", c)
@@ -422,11 +425,11 @@ func TestAMessageFromTheLobbyIsNotAFalseStart(t *testing.T) {
 	r.press(bob, qdJoin, time.Now())
 	stamp := r.draw()
 	steady := stamp.Add(-3 * time.Second)
-	r.s.Shoot(qdChan, snowflake.New(steady.Add(-50*time.Millisecond)).String(), bob)
+	r.s.Play(qdChan, snowflake.New(steady.Add(-50*time.Millisecond)).String(), "bang", bob, "bob")
 	if _, round := r.s.draws.Channel(r.ch); round == nil || round.Players[1].Out {
 		t.Fatalf("a lobby message put bob out: %+v", round)
 	}
-	r.s.Shoot(qdChan, snowflake.New(stamp.Add(90*time.Millisecond)).String(), bob)
+	r.s.Play(qdChan, snowflake.New(stamp.Add(90*time.Millisecond)).String(), "bang", bob, "bob")
 	r.settle()
 	if w := r.wallet(); w[bob] != 600 {
 		t.Errorf("bob should have won the pot: %v", w)

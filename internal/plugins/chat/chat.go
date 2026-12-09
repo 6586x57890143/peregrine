@@ -90,9 +90,9 @@ type Images interface {
 // Games handles guesses and the bang commands.
 type Games interface {
 	Guess(guildID, channelID, messageID, content, authorID, displayName string) bool
-	// Shoot is a message as a quickdraw shot, before the learn gate: a shot is a time, and a
-	// message the corpus refuses still fired.
-	Shoot(channelID, messageID, authorID string)
+	// Play is a message as a quickdraw shot or a party game's answer, before the learn gate: a
+	// shot is a time and an answer is never repeated, so what the corpus refuses still counts.
+	Play(channelID, messageID, content, authorID, displayName string)
 	// AutoStart may give a busy channel a game: it can store and post, so it runs after the
 	// learn gate, where a refused message is not another roll.
 	AutoStart(guildID, channelID string)
@@ -427,7 +427,7 @@ type step struct {
 //     short-circuit. Putting them after would answer the command and then also reply to it
 //     and learn it, which is finding 9 with extra steps.
 var steps = []step{
-	{"quickdraw", (*Service).stepQuickdraw},
+	{"play", (*Service).stepPlay},
 	{"learn-gate", (*Service).stepLearnGate},
 	{"activity", (*Service).stepActivity},
 	{"memory", (*Service).stepMemory},
@@ -470,10 +470,10 @@ func (s *Service) mentions(r *reaction) []names.User {
 	return r.mentioned
 }
 
-// stepQuickdraw hands every message to quickdraw as a possible shot. Never consumes.
-func (s *Service) stepQuickdraw(r *reaction) bool {
+// stepPlay hands every message to the games that take it before the learn gate. Never consumes.
+func (s *Service) stepPlay(r *reaction) bool {
 	if s.games != nil {
-		s.games.Shoot(r.channelID, r.id, r.authorID)
+		s.games.Play(r.channelID, r.id, r.m.Content, r.authorID, names.Primary(r.m.Author, r.m.Member).Name)
 	}
 	return false
 }
@@ -545,10 +545,7 @@ func (s *Service) stepMemory(r *reaction) bool {
 // Does NOT consume, which is a decision recorded in SPEC.md section 10 rather than an
 // oversight. A guess is ordinary chat, so it still reaches the reply and learn steps.
 func (s *Service) stepWordGame(r *reaction) bool {
-	name := r.m.Author.Username
-	if r.m.Member != nil && r.m.Member.Nick != nil && *r.m.Member.Nick != "" {
-		name = *r.m.Member.Nick
-	}
+	name := names.Primary(r.m.Author, r.m.Member).Name
 	if s.games.IsAnswer(r.channelID, r.m.Content) {
 		r.flags["ANSWER"] = true
 	}

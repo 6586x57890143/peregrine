@@ -27,6 +27,7 @@ import (
 	"github.com/6586x57890143/peregrine/internal/plugins/voicenote"
 	"github.com/6586x57890143/peregrine/internal/safety"
 	"github.com/6586x57890143/peregrine/internal/storage"
+	"github.com/6586x57890143/skua/game/party"
 	"github.com/6586x57890143/skua/game/scramble"
 	"github.com/6586x57890143/skua/game/wheel"
 )
@@ -201,10 +202,18 @@ func registerServices(
 		IdleStrikes: cfg.WheelIdleStrikes,
 	})
 
+	var partyGames []string
+	for _, name := range []string{party.Fuse, party.Dive, party.Flash, party.Closest} {
+		if cfg.HasGame(name) {
+			partyGames = append(partyGames, name)
+		}
+	}
+
 	gamesSvc := games.New(corpora, guard, manager, wheels, tracker, resolver, members, games.Options{
 		Enabled:             cfg.HasGame(config.GameScramble),
 		Math:                cfg.HasGame(config.GameMath),
 		Wheel:               cfg.HasGame(config.GameWheel),
+		Party:               partyGames,
 		Refused:             func(text string) bool { return gate.BlocklistMatches(safety.Normalize(text)) },
 		Quickdraw:           cfg.HasGame(config.GameQuickdraw),
 		QuickdrawStake:      int64(cfg.QuickdrawStake),

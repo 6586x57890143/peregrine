@@ -10,6 +10,7 @@ import (
 
 	"github.com/disgoorg/disgo/discord"
 
+	"github.com/6586x57890143/skua/game/party"
 	"github.com/6586x57890143/skua/game/scramble"
 )
 
@@ -154,7 +155,8 @@ func TestOneGameAtATime(t *testing.T) {
 func TestThePoolMatchesTheCommands(t *testing.T) {
 	s, g := poolRig(t)
 	var subs []string
-	for _, def := range slashes(t, definitions(offered{scramble: true, math: true, quickdraw: true, wheel: true})) {
+	for _, def := range slashes(t, definitions(offered{scramble: true, math: true, quickdraw: true, wheel: true,
+		party: []string{party.Fuse, party.Dive, party.Flash, party.Closest}})) {
 		if def.Name == commandName {
 			for _, o := range def.Options {
 				subs = append(subs, o.OptionName())

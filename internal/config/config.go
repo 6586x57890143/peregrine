@@ -768,12 +768,16 @@ const (
 	GameScramble  = "scramble"
 	GameMath      = "math"
 	GameQuickdraw = "quickdraw"
+	GameFuse      = "fuse"
+	GameDive      = "dive"
+	GameFlash     = "flash"
+	GameClosest   = "closest"
 	GameWheel     = "wheel"
 )
 
 // defaultGames leaves the wheel out: a ten-minute match is a different thing from a game a
 // busy channel can finish in a minute. Naming it brings it back whole.
-var defaultGames = []string{GameScramble, GameMath, GameQuickdraw}
+var defaultGames = []string{GameScramble, GameMath, GameQuickdraw, GameFuse, GameDive, GameFlash, GameClosest}
 
 // HasGame reports whether a game is on.
 func (c *Config) HasGame(name string) bool { return slices.Contains(c.Games, name) }
@@ -783,7 +787,8 @@ var retiredSwitches = []struct {
 	key   string
 	games []string
 }{
-	{"PEREGRINE_ENABLE_WORD_GAMES", []string{GameScramble, GameMath}},
+	// Every game that came after it too: off meant a bot that does not post puzzles unasked.
+	{"PEREGRINE_ENABLE_WORD_GAMES", []string{GameScramble, GameMath, GameFuse, GameDive, GameFlash, GameClosest}},
 	{"PEREGRINE_ENABLE_QUICKDRAW", []string{GameQuickdraw}},
 	{"PEREGRINE_ENABLE_WHEEL", []string{GameWheel}},
 }
@@ -979,7 +984,7 @@ func (l *loader) games(key string) []string {
 	case len(names) == 1 && names[0] == "none":
 		return nil
 	}
-	known := []string{GameScramble, GameMath, GameQuickdraw, GameWheel}
+	known := append(slices.Clone(defaultGames), GameWheel)
 	for _, n := range names {
 		if !slices.Contains(known, n) {
 			l.errs = append(l.errs, fmt.Errorf("%s: %q is not a game; use %s, or none",
