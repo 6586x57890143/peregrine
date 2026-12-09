@@ -115,19 +115,22 @@ const (
 	gameWheel    = "wheel"
 )
 
+// offered is which games' commands exist.
+type offered struct{ scramble, math, quickdraw, wheel bool }
+
 // definitions is what gets registered.
 //
 // /game wordgame has two optional options, mirroring the bang command's single argument:
 // "!wordgame banana" and "!wordgame 5" are one command with an argument, and the slash form
 // should not be a different shape of it. The subcommand level is per GAME, not per argument.
 //
-// wordGames FILTERS rather than decorating, and it exists because /leaderboard does not belong
-// to the word-game feature. !leaderboard has never been gated on PEREGRINE_ENABLE_WORD_GAMES,
+// on FILTERS rather than decorating, and it exists because /leaderboard does not belong
+// to the word-game feature. !leaderboard has never been gated on which games are on,
 // since its chat half reads the stats bucket, which is populated on every message; registering
 // the slash form only when games are on would have made the two disagree. The other direction is
 // the knob-wired-to-nothing shape: a /game wordgame visible in every client for a feature that is off
 // is a command whose only possible answer is a refusal.
-func definitions(wordGames, wheelOn, quickdrawOn bool) []discord.ApplicationCommandCreate {
+func definitions(on offered) []discord.ApplicationCommandCreate {
 	guildOnly := []discord.InteractionContextType{discord.InteractionContextTypeGuild}
 	defs := []discord.ApplicationCommandCreate{discord.SlashCommandCreate{
 		Name:        boardCommandName,
@@ -144,27 +147,34 @@ func definitions(wordGames, wheelOn, quickdrawOn bool) []discord.ApplicationComm
 			},
 		},
 	}}
-	if wheelOn || quickdrawOn {
+	if on.wheel || on.quickdraw {
 		defs = append(defs, discord.SlashCommandCreate{
 			Name:        walletCommandName,
 			Description: "Your gold in this server, and what you won this week",
 			Contexts:    guildOnly,
 		})
 	}
-	if !wordGames && !wheelOn && !quickdrawOn {
+	if on == (offered{}) {
 		return defs
 	}
 	game := discord.SlashCommandCreate{Name: commandName, Description: "Start a game", Contexts: guildOnly}
-	if wordGames {
+	if on.scramble {
 		game.Options = append(game.Options, wordgameSubcommand())
 	}
-	if wheelOn {
+	if on.math {
+		game.Options = append(game.Options, discord.ApplicationCommandOptionSubCommand{
+			Name:        gameMath,
+			Description: "Start a mental math puzzle",
+			Options:     []discord.ApplicationCommandOption{countOption()},
+		})
+	}
+	if on.wheel {
 		game.Options = append(game.Options, discord.ApplicationCommandOptionSubCommand{
 			Name:        wheelCommandName,
 			Description: "Open a wheel lobby in this channel",
 		})
 	}
-	if quickdrawOn {
+	if on.quickdraw {
 		game.Options = append(game.Options, discord.ApplicationCommandOptionSubCommand{
 			Name:        quickdrawCommandName,
 			Description: "Open a quickdraw: first shot after the draw takes the pot",
@@ -178,7 +188,7 @@ func definitions(wordGames, wheelOn, quickdrawOn bool) []discord.ApplicationComm
 			},
 		})
 	}
-	return append(defs, game, configCommand())
+	return append(defs, game, configCommand(on.wheel))
 }
 
 func wordgameSubcommand() discord.ApplicationCommandOptionSubCommand {
@@ -190,25 +200,31 @@ func wordgameSubcommand() discord.ApplicationCommandOptionSubCommand {
 				Name:        optWord,
 				Description: "Plant a specific word instead of drawing one",
 			},
-			discord.ApplicationCommandOptionInt{
-				Name:        optCount,
-				Description: "Run a gauntlet of this many puzzles, back to back",
-				MinValue:    new(1),
-				MaxValue:    new(50),
-			},
+			countOption(),
 		},
 	}
 }
 
-func configCommand() discord.SlashCommandCreate {
-	return discord.SlashCommandCreate{
+func countOption() discord.ApplicationCommandOptionInt {
+	return discord.ApplicationCommandOptionInt{
+		Name:        optCount,
+		Description: "Run a gauntlet of this many puzzles, back to back",
+		MinValue:    new(1),
+		MaxValue:    new(50),
+	}
+}
+
+// configCommand is /wordgame-config. The game option picks between the two channel lists, so it
+// exists only while the wheel, the one game with its own list, does.
+func configCommand(wheelOn bool) discord.SlashCommandCreate {
+	def := discord.SlashCommandCreate{
 		Name:        configCommandName,
 		Description: "Show or change where and how games run",
 		Contexts:    []discord.InteractionContextType{discord.InteractionContextTypeGuild},
 		Options: []discord.ApplicationCommandOption{
 			discord.ApplicationCommandOptionString{
 				Name:        optChannel,
-				Description: "Bind a game to this channel, unbind it, or allow anywhere",
+				Description: "Bind games to this channel, unbind them, or allow anywhere",
 				Choices: []discord.ApplicationCommandOptionChoiceString{
 					{Name: "bind this channel", Value: channelBind},
 					{Name: "unbind this channel", Value: channelUnbind},
@@ -216,16 +232,8 @@ func configCommand() discord.SlashCommandCreate {
 				},
 			},
 			discord.ApplicationCommandOptionString{
-				Name:        optGame,
-				Description: "Which game the channel option applies to (default: word scramble)",
-				Choices: []discord.ApplicationCommandOptionChoiceString{
-					{Name: "word scramble", Value: gameScramble},
-					{Name: "the wheel", Value: gameWheel},
-				},
-			},
-			discord.ApplicationCommandOptionString{
 				Name:        optMode,
-				Description: "Start puzzles when a channel is busy, or on a timer",
+				Description: "Start games when a channel is busy, or on a timer",
 				Choices: []discord.ApplicationCommandOptionChoiceString{
 					{Name: "activity", Value: string(ModeActivity)},
 					{Name: "interval", Value: string(ModeInterval)},
@@ -233,7 +241,7 @@ func configCommand() discord.SlashCommandCreate {
 			},
 			discord.ApplicationCommandOptionInt{
 				Name:        optInterval,
-				Description: "Minutes between puzzles in interval mode",
+				Description: "Minutes between games in interval mode",
 				MinValue:    new(int(minInterval / time.Minute)),
 				MaxValue:    new(int(maxInterval / time.Minute)),
 			},
@@ -243,14 +251,25 @@ func configCommand() discord.SlashCommandCreate {
 			},
 			discord.ApplicationCommandOptionMentionable{
 				Name:        optAllow,
-				Description: "Let this role or member start word games",
+				Description: "Let this role or member start puzzles",
 			},
 			discord.ApplicationCommandOptionMentionable{
 				Name:        optDeny,
-				Description: "Stop this role or member starting word games",
+				Description: "Stop this role or member starting puzzles",
 			},
 		},
 	}
+	if wheelOn {
+		def.Options = append(def.Options, discord.ApplicationCommandOptionString{
+			Name:        optGame,
+			Description: "Which games the channel option applies to (default: all but the wheel)",
+			Choices: []discord.ApplicationCommandOptionChoiceString{
+				{Name: "all but the wheel", Value: gameScramble},
+				{Name: "the wheel", Value: gameWheel},
+			},
+		})
+	}
+	return def
 }
 
 func (s *Service) registerCommands() {
@@ -259,7 +278,8 @@ func (s *Service) registerCommands() {
 			"command still works.")
 		return
 	}
-	defs := definitions(s.opts.Enabled, s.wheelOn(), s.quickdrawOn())
+	defs := definitions(offered{scramble: s.opts.Enabled, math: s.mathOn(),
+		quickdraw: s.quickdrawOn(), wheel: s.wheelOn()})
 	if s.opts.Learning != nil {
 		defs = append(defs, learnCommand())
 	}
@@ -317,6 +337,8 @@ func (s *Service) route(i *discordguard.Interaction) {
 			switch sub {
 			case subWordgame:
 				handle = s.handleInteraction
+			case gameMath:
+				handle = s.handleMath
 			case wheelCommandName:
 				handle = s.handleWheel
 			case quickdrawCommandName:
@@ -383,11 +405,23 @@ func (s *Service) route(i *discordguard.Interaction) {
 // whether their command worked is a bug. That is the opposite discipline from the bang command,
 // which stays silent on purpose, and the difference is exactly that this answer is private.
 func (s *Service) handleInteraction(i *discordguard.Interaction) {
-	if !s.opts.Enabled || !s.manager.Available() {
+	if !s.scrambleOn() {
 		s.guard.Respond(i, "word games are off right now", true)
 		return
 	}
+	s.handlePuzzle(i, "")
+}
 
+// handleMath is /game math, on the scramble's rules.
+func (s *Service) handleMath(i *discordguard.Interaction) {
+	if !s.mathOn() {
+		s.guard.Respond(i, "math is off right now", true)
+		return
+	}
+	s.handlePuzzle(i, gameMath)
+}
+
+func (s *Service) handlePuzzle(i *discordguard.Interaction, kind string) {
 	who := interactionRequester(i)
 	if !s.MayStart(i.GuildID, who) {
 		if len(s.opts.AdminUserIDs) == 0 {
@@ -404,7 +438,7 @@ func (s *Service) handleInteraction(i *discordguard.Interaction) {
 		// Ephemerally, which is the whole point: the person who asked learns why, and nobody
 		// else learns that the command exists.
 		s.guard.Respond(i, "you need Administrator here, or a role an admin has allowed with /"+
-			configCommandName+", to start a word game", true)
+			configCommandName+", to start a puzzle", true)
 		return
 	}
 
@@ -416,23 +450,23 @@ func (s *Service) handleInteraction(i *discordguard.Interaction) {
 	word, count := interactionArgs(i)
 	switch {
 	case count > 0:
-		s.startGauntletFor(i, count)
+		s.startGauntletFor(i, kind, count)
 	default:
-		s.startWordFor(i, word)
+		s.startWordFor(i, kind, word)
 	}
 }
 
-// startWordFor is /wordgame, optionally with a planted word.
+// startWordFor starts one puzzle, for the scramble optionally on a planted word.
 //
 // The acknowledgement is ephemeral and the PUZZLE is a normal channel post, which is the split
 // that makes a slash command better than a bang command here: the thing everybody is meant to
 // see goes to the channel, and the thing only the operator needs goes to the operator. It also
 // means the command does not leave its own invocation sitting above the puzzle.
-func (s *Service) startWordFor(i *discordguard.Interaction, word string) {
-	g, err := s.manager.StartWord(i.ChannelID, word)
+func (s *Service) startWordFor(i *discordguard.Interaction, kind, word string) {
+	g, err := s.claimPuzzle(i.ChannelID, kind, word)
 	switch {
 	case err == nil:
-	case errors.Is(err, scramble.ErrGameInProgress):
+	case inProgress(err):
 		s.guard.Respond(i, "a game is already running here", true)
 		return
 	case errors.Is(err, scramble.ErrUnusableWord):
@@ -459,11 +493,14 @@ func (s *Service) startWordFor(i *discordguard.Interaction, word string) {
 	log.Printf("[WORDGAME] Started a game in channel %s from /%s.", i.ChannelID, commandName)
 }
 
-// startGauntletFor is /game wordgame count:<n>.
-func (s *Service) startGauntletFor(i *discordguard.Interaction, n int) {
-	queued, err := s.manager.Queue(i.ChannelID, n)
+// startGauntletFor is /game wordgame or /game math with count:<n>.
+func (s *Service) startGauntletFor(i *discordguard.Interaction, kind string, n int) {
+	queued, err := s.claimRun(i.ChannelID, kind, n)
 	switch {
 	case err == nil:
+	case errors.Is(err, errPlaying):
+		s.guard.Respond(i, "a game is already running here", true)
+		return
 	case errors.Is(err, scramble.ErrGauntletInProgress):
 		remaining, total := s.manager.Gauntlet(i.ChannelID)
 		s.guard.Respond(i, fmt.Sprintf(
@@ -554,7 +591,7 @@ func (s *Service) handleConfig(i *discordguard.Interaction) {
 		// No options is a read. The command with nothing filled in is how an operator asks what
 		// the bot is currently doing, which is the question the log line at startup answers once
 		// and then scrolls away.
-		s.guard.RespondCard(i, true, s.snapshot(i.GuildID).panel(nil)...)
+		s.guard.RespondCard(i, true, s.snapshot(i.GuildID).panel(nil, s.wheelOn())...)
 		return
 	}
 
@@ -588,7 +625,7 @@ func (s *Service) handleConfig(i *discordguard.Interaction) {
 		// The game picks the list; the three verbs are the same for both. An unknown game is
 		// refused rather than defaulted, because binding the scramble when the operator meant
 		// the wheel is a change they did not ask for.
-		list, game := &set.Channels, "word games"
+		list, game := &set.Channels, "games"
 		switch a.game {
 		case "", gameScramble:
 		case gameWheel:
@@ -644,7 +681,7 @@ func (s *Service) handleConfig(i *discordguard.Interaction) {
 	// The change AND the resulting state, because a diff alone leaves an operator guessing at
 	// what the other two dials are, and interval mode with an interval nobody has checked is the
 	// combination that surprises people.
-	s.guard.RespondCard(i, true, set.panel(notes)...)
+	s.guard.RespondCard(i, true, set.panel(notes, s.wheelOn())...)
 }
 
 // clampInterval keeps a requested period inside the bounds Discord's own option only asks

@@ -156,6 +156,11 @@ func run(log *slog.Logger, level *slog.LevelVar) error {
 			"vars", strings.Join(deferred, ", "))
 	}
 
+	if retired := config.RetiredSet(); len(retired) > 0 {
+		log.Warn("these variables are replaced by PEREGRINE_GAMES; until it is set, one that says off keeps its game off",
+			"vars", strings.Join(retired, ", "), "games", strings.Join(cfg.Games, ","))
+	}
+
 	// Maintenance modes run against the corpus and exit. They deliberately do
 	// not open a Discord session and need no token, which is why config.Load does
 	// not require one: an operator cleaning a poisoned corpus should not need a

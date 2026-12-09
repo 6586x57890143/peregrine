@@ -93,9 +93,12 @@ type Games interface {
 	// Shoot is a message as a quickdraw shot, before the learn gate: a shot is a time, and a
 	// message the corpus refuses still fired.
 	Shoot(channelID, messageID, authorID string)
-	// HouseRound may open a free quickdraw round in a busy channel: it can store and post, so
-	// it runs after the learn gate, where a refused message is not another roll at new gold.
-	HouseRound(guildID, channelID string)
+	// AutoStart may give a busy channel a game: it can store and post, so it runs after the
+	// learn gate, where a refused message is not another roll.
+	AutoStart(guildID, channelID string)
+	// IsAnswer is whether a message only answers a puzzle and is nothing to learn. Asked before
+	// Guess, which ends the puzzle it would be judged against.
+	IsAnswer(channelID, content string) bool
 	Command(cmd, arg, guildID, channelID string, who games.Requester) bool
 }
 
@@ -536,8 +539,8 @@ func (s *Service) stepMemory(r *reaction) bool {
 	return false
 }
 
-// stepWordGame runs the scramble game: a win if one is live here, otherwise a chance to
-// start one.
+// stepWordGame runs the typed puzzles: a win if one is live here, then a chance for the channel
+// to get a game.
 //
 // Does NOT consume, which is a decision recorded in SPEC.md section 10 rather than an
 // oversight. A guess is ordinary chat, so it still reaches the reply and learn steps.
@@ -546,8 +549,11 @@ func (s *Service) stepWordGame(r *reaction) bool {
 	if r.m.Member != nil && r.m.Member.Nick != nil && *r.m.Member.Nick != "" {
 		name = *r.m.Member.Nick
 	}
+	if s.games.IsAnswer(r.channelID, r.m.Content) {
+		r.flags["ANSWER"] = true
+	}
 	s.games.Guess(r.guildID, r.channelID, r.id, r.m.Content, r.authorID, name)
-	s.games.HouseRound(r.guildID, r.channelID)
+	s.games.AutoStart(r.guildID, r.channelID)
 	return false
 }
 
@@ -997,6 +1003,17 @@ func (s *Service) stepLearn(r *reaction) bool {
 	store, err := s.corpora.For(r.guildID)
 	if err != nil {
 		log.Printf("[LEARN] not learning message %s in %s: %v", r.id, r.channelID, err)
+		return false
+	}
+
+	if r.flags["ANSWER"] {
+		// Marked rather than only skipped, or the next ingest pass would learn it. This writes
+		// the message's ID and none of its text, so it is not a way into the corpus.
+		if err := store.Update(func(w *storage.Writer) error {
+			return w.MarkSeen(r.id, time.Now(), s.learner.MaxHistory())
+		}); err != nil {
+			log.Printf("[WARN] could not mark answer %s as seen: %v", r.id, err)
+		}
 		return false
 	}
 

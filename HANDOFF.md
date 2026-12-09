@@ -9,11 +9,19 @@ state, not a history (that is git log).
 
 ## Last change
 
+**One pool of games, math, and games that clean up.** `PEREGRINE_GAMES` (default
+`scramble,math,quickdraw`) replaces the three enable flags (one still set to false keeps its game
+off until the new variable is set). A busy channel gets one roll for one game from the pool, never two at once and never the same one
+twice running; interval mode draws from the same pool. `/game math [count]` is generated mental
+arithmetic with three worked hints (`skua/game` `game/v0.3.0`). Quickdraw deletes a lobby nobody
+joined, clears a result after the announcement TTL, shows second and third, and has an **again**
+button; its lobby closes 10 s after a second player joins. The wheel is off and whole: name it in
+`PEREGRINE_GAMES` to bring it back. Next: fuse, dive, flash and closest, engines first in skua.
+
 **Quickdraw starts itself and plays for gold.** A busy channel (the word game's activity
 threshold and trigger chance) now gets a free house round with a 50 gold purse for the winner,
 at most one per server per 20 minutes, counted from any round ending (`PEREGRINE_QUICKDRAW_AUTO`,
-`_PURSE`, `_COOLDOWN`). Not done: skipping a channel with a live scramble (the scramble manager
-exposes no per-channel check; a skua change). A
+`_PURSE`, `_COOLDOWN`). A
 `/game quickdraw` with no stake antes 10 (`PEREGRINE_QUICKDRAW_STAKE`), or plays for the record
 when the host cannot cover it. House rounds are `OpenHouse` in `skua/game` `game/v0.2.0`. The
 purse is the first gold minted on a timer: watch wallets for inflation after a week.
@@ -53,7 +61,7 @@ profile; what is left is the scorer's bbolt point lookups, finding 59).
 Discord half and its board format (`internal/leaderboard`, ranked by `game.Rank`, weeks from
 `game.Week`). Stored formats are unchanged.
 
-**Quickdraw** (`/game quickdraw [stake]`, `PEREGRINE_ENABLE_QUICKDRAW`): a lobby card, steady,
+**Quickdraw** (`/game quickdraw [stake]`): a lobby card, steady,
 then a draw after 2 to 8 s; the first shot after the draw (the fire button or any message) takes
 the pot plus the channel's jackpot and any bounty on the gunslinger. Judged on Discord's
 timestamps. Antes are escrowed with a journal, so a crash refunds them on the next load.
@@ -61,7 +69,7 @@ timestamps. Antes are escrowed with a journal, so a crash refunds them on the ne
 
 Deliberately not done: `game.Dirty` write-behind (each scramble win and quickdraw round is one
 transaction; nothing on the hot path writes per message), streak tiers and the ordered reaction
-queue, an activity trigger for quickdraw, the newcomer rule, the best-of-3 duel.
+queue, the newcomer rule, the best-of-3 duel.
 
 The disgo port before it: interactions are read once into `discordguard.Interaction`, a purge
 stays one `core.MessageDeleteBulk`, `core.OpenGateway` bounds READY and names a 4014, and
@@ -88,7 +96,8 @@ it: the invite and the Message Content intent are synced from code at boot (`cor
 3. **Each server picks its learn channels** with `/peregrine-config`; until then the stopgap env
    list applies, and the new server (created 2026-11-26) has learned almost nothing.
 4. **`tools/replay` covers one guild.** The second guild's corpus has not been replayed.
-5. **Unverified live:** `/peregrine-config` (the select saving, the panel repainting), and a house round opening in a busy channel, a quickdraw round with two accounts (a false start, a fair win, a bounty
+5. **Unverified live:** a math puzzle and a math run, quickdraw cards disappearing, the again
+   button, `/peregrine-config` (the select saving, the panel repainting), and a house round opening in a busy channel, a quickdraw round with two accounts (a false start, a fair win, a bounty
    claim, wallets after a restart). **After the port:** a chat reply and learn, ingest resuming, a scramble round,
    leaderboard paging, and REST calls per minute (names must not fall back to `GetMember` on the
    hot path). **Unverified live before it:** a full wheel match with two accounts, a stale press refused privately, a

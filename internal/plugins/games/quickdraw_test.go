@@ -14,6 +14,7 @@ import (
 	"github.com/6586x57890143/peregrine/internal/discordguard"
 	"github.com/6586x57890143/peregrine/internal/storage"
 	"github.com/6586x57890143/skua/game/quickdraw"
+	"github.com/6586x57890143/skua/game/scramble"
 )
 
 // ---------------------------------------------------------------- the fake's cards
@@ -296,8 +297,8 @@ func TestALobbyNobodyJoinsGivesTheAnteBack(t *testing.T) {
 	if w := r.wallet(); w[alice] != 500 {
 		t.Errorf("ante not returned: %v", w)
 	}
-	if c := r.g.lastCard(); !strings.Contains(c.text, "called off") {
-		t.Errorf("card %+v", c)
+	if c := r.g.lastCard(); c.op != "send" || len(r.g.deleted()) != 1 {
+		t.Errorf("a lobby nobody joined left %+v up (deleted %v)", c, r.g.deleted())
 	}
 }
 
@@ -378,15 +379,15 @@ func TestQuickdrawIsOfferedOnlyWhenOn(t *testing.T) {
 		}
 		return nil
 	}
-	sub := find(definitions(false, false, true))
+	sub := find(definitions(offered{quickdraw: true}))
 	if sub == nil || len(sub.Options) != 1 || sub.Options[0].OptionName() != optStake {
 		t.Fatalf("quickdraw subcommand %+v", sub)
 	}
-	if find(definitions(true, true, false)) != nil {
+	if find(definitions(offered{scramble: true, math: true, wheel: true})) != nil {
 		t.Error("quickdraw offered while off")
 	}
 	wallet := false
-	for _, d := range slashes(t, definitions(false, false, true)) {
+	for _, d := range slashes(t, definitions(offered{quickdraw: true})) {
 		wallet = wallet || d.Name == walletCommandName
 	}
 	if !wallet {
@@ -441,6 +442,7 @@ func (busy) Busiest(time.Duration) []activity.Channel { return nil }
 func houseRig(t *testing.T, traffic int) *qdRig {
 	r := quickdrawFixture(t, nil)
 	r.s.counter = busy(traffic)
+	r.s.opts.Enabled = false // quickdraw alone in the pool
 	r.s.opts.QuickdrawAuto, r.s.opts.QuickdrawPurse = true, 50
 	r.s.opts.QuickdrawCooldown, r.s.opts.ActivityWindow = 20*time.Minute, 5*time.Minute
 	r.s.opts.ActivityThreshold, r.s.opts.TriggerChance = 5, 1
@@ -452,10 +454,10 @@ func houseRig(t *testing.T, traffic int) *qdRig {
 func TestABusyChannelGetsAHouseRoundThatPaysItsPurse(t *testing.T) {
 	r := houseRig(t, 5)
 	r.opened = time.Now()
-	r.s.HouseRound(testGuild, qdChan)
+	r.s.AutoStart(testGuild, qdChan)
 	c := r.g.lastCard()
 	if c.op != "send" || !strings.Contains(c.text, "free to join") || !strings.Contains(c.text, "50 gold to the winner") ||
-		!strings.Contains(c.text, "nobody yet") {
+		strings.Contains(c.text, "```") {
 		t.Fatalf("house lobby: %+v", c)
 	}
 	r.press(alice, qdJoin, time.Now())
@@ -474,7 +476,7 @@ func TestABusyChannelGetsAHouseRoundThatPaysItsPurse(t *testing.T) {
 	}
 
 	sent := len(r.g.cards)
-	r.s.HouseRound(testGuild, qdChan)
+	r.s.AutoStart(testGuild, qdChan)
 	if len(r.g.cards) != sent {
 		t.Error("a second house round opened inside the cooldown")
 	}
@@ -482,7 +484,7 @@ func TestABusyChannelGetsAHouseRoundThatPaysItsPurse(t *testing.T) {
 
 func TestAQuietChannelGetsNoHouseRound(t *testing.T) {
 	r := houseRig(t, 4)
-	r.s.HouseRound(testGuild, qdChan)
+	r.s.AutoStart(testGuild, qdChan)
 	if len(r.g.cards) != 0 {
 		t.Errorf("a channel under the threshold got a round: %+v", r.g.cards)
 	}
@@ -519,7 +521,7 @@ func TestNoHouseRoundWhileTheLastCardIsUp(t *testing.T) {
 	r.s.mu.Lock()
 	r.s.qdCards[r.ch] = "77"
 	r.s.mu.Unlock()
-	r.s.HouseRound(testGuild, qdChan)
+	r.s.AutoStart(testGuild, qdChan)
 	if len(r.g.cards) != 0 {
 		t.Errorf("a house round opened over a card still being paid: %+v", r.g.cards)
 	}
@@ -536,9 +538,64 @@ func TestAnyRoundEndingRestartsTheGuildsCooldown(t *testing.T) {
 	r.press(alice, qdFire, stamp.Add(100*time.Millisecond))
 	r.settle()
 	sent := len(r.g.cards)
-	r.s.HouseRound(testGuild, qdChan)
-	r.s.HouseRound(testGuild, flake(901))
+	r.s.AutoStart(testGuild, qdChan)
+	r.s.AutoStart(testGuild, flake(901))
 	if len(r.g.cards) != sent {
 		t.Error("a house round opened straight after a round ended")
+	}
+}
+
+// A result goes after the announcement TTL, like a solved puzzle, and shows who came second.
+func TestAResultIsClearedAway(t *testing.T) {
+	r := quickdrawFixture(t, nil)
+	r.s.manager = scramble.NewManager(nil, nil, nil, scramble.Options{AnnounceTTL: time.Nanosecond})
+	r.open(alice, 0)
+	r.press(bob, qdJoin, time.Now())
+	stamp := r.draw()
+	r.press(alice, qdFire, stamp.Add(180*time.Millisecond))
+	r.press(bob, qdFire, stamp.Add(240*time.Millisecond))
+	r.settle()
+	if c := r.g.lastCard(); !strings.Contains(c.text, "2nd") || !strings.Contains(c.text, "240 ms") ||
+		!strings.Contains(c.text, qdAgain+":0") {
+		t.Errorf("result card: %+v", c)
+	}
+	if len(r.g.deleted()) != 0 {
+		t.Error("the result went before anyone could read it")
+	}
+	time.Sleep(time.Millisecond)
+	r.s.sweep()
+	if len(r.g.deleted()) != 1 {
+		t.Errorf("deleted %v, want the result card", r.g.deleted())
+	}
+}
+
+// Again opens a new round at the old stake for whoever pressed it and takes the old card down.
+func TestAgainOpensAnotherRound(t *testing.T) {
+	r := quickdrawFixture(t, map[string]int{bob: 100})
+	r.s.opts.QuickdrawStake = 10
+	u := user(bob)
+	press := func(customID string) {
+		r.s.route(&discordguard.Interaction{Type: discord.InteractionTypeComponent, GuildID: testGuild,
+			ChannelID: qdChan, User: u, Member: &discord.Member{User: u}, CustomID: customID, MessageID: "55"})
+	}
+	press(qdAgain + ":30")
+	if _, round := r.s.draws.Channel(r.ch); round == nil || round.Stake != 30 {
+		t.Fatalf("round %+v, want one at 30", round)
+	}
+	if d := r.g.deleted(); len(d) != 1 || d[0] != "55" {
+		t.Errorf("deleted %v, want the old result", d)
+	}
+	press(qdAgain + ":30")
+	if got := lastResponse(r.g); !got.ephemeral || !strings.Contains(got.content, "already running") {
+		t.Errorf("a second press answered %+v", got)
+	}
+	r.s.qdFinish(r.ch, r.s.draws.Abort(r.ch), true)
+	press(qdAgain + ":999999") // a forged stake is the engine's to refuse
+	if _, round := r.s.draws.Channel(r.ch); round != nil {
+		t.Errorf("a stake past the limit opened %+v", round)
+	}
+	press(qdAgain)
+	if _, round := r.s.draws.Channel(r.ch); round == nil || round.Stake != 10 {
+		t.Errorf("round %+v, want the default ante", round)
 	}
 }

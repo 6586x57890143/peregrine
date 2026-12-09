@@ -106,7 +106,10 @@ type fakeGames struct {
 }
 
 func (g *fakeGames) Shoot(string, string, string) { g.shots++ }
-func (g *fakeGames) HouseRound(string, string)    {}
+func (g *fakeGames) AutoStart(string, string)     {}
+func (g *fakeGames) IsAnswer(_, content string) bool {
+	return content == "703"
+}
 
 func (g *fakeGames) Guess(string, string, string, string, string, string) bool {
 	g.guesses++
@@ -1005,5 +1008,38 @@ func TestAMessagesMemberIsMadeWhole(t *testing.T) {
 	}
 	if who.Permissions != 0 {
 		t.Error("permissions granted with no cache to compute them from; that must fail closed")
+	}
+}
+
+// An answer to a math puzzle is guessed with and not learned, then or by a later ingest pass,
+// which skips what the dedup window holds. Ordinary chat beside it is learned.
+func TestAPuzzleAnswerIsNotLearned(t *testing.T) {
+	s, store, _, g, _, _ := fixture(t)
+	for n, content := range []string{"703", "the falcon dives again"} {
+		r := message(content)
+		r.id = flake(70 + n)
+		r.flags["TEXT"] = true
+		r.mentioned, r.mentionedSet = nil, true
+		s.stepWordGame(r)
+		if s.stepLearn(r) {
+			t.Error("the learn step consumed the message")
+		}
+	}
+	if g.guesses != 2 {
+		t.Errorf("%d messages reached the games, want both", g.guesses)
+	}
+	if err := store.View(func(rd *storage.Reader) error {
+		if seen, err := rd.Seen(flake(70)); err != nil || !seen {
+			t.Errorf("the answer is not marked seen (%v), so ingest would learn it", err)
+		}
+		if n := rd.TopicCount("703"); n != 0 {
+			t.Errorf("the answer was learned %d times", n)
+		}
+		if rd.TopicCount("falcon") == 0 {
+			t.Error("ordinary chat was not learned")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

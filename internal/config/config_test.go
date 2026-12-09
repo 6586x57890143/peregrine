@@ -35,7 +35,7 @@ func clearEnv(t *testing.T) {
 		"PEREGRINE_IMAGE_MAX_PER_AUTHOR",
 		"PEREGRINE_ENABLE_AUTONOMOUS_POST", "PEREGRINE_AUTONOMOUS_POST_CHANNELS",
 		"PEREGRINE_AUTONOMOUS_POST_TICK", "PEREGRINE_AUTONOMOUS_SKIP_CHANCE",
-		"PEREGRINE_ENABLE_WORD_GAMES", "PEREGRINE_WORDGAME_FREQUENCY_MODE",
+		"PEREGRINE_GAMES", "PEREGRINE_ENABLE_WORD_GAMES", "PEREGRINE_WORDGAME_FREQUENCY_MODE",
 		"PEREGRINE_WORDGAME_INTERVAL", "PEREGRINE_WORDGAME_DICTIONARY",
 		"PEREGRINE_WORDGAME_TIMEOUT", "PEREGRINE_WORDGAME_HINT_AFTER",
 		"PEREGRINE_WORDGAME_HINT_LEVELS", "PEREGRINE_WORDGAME_POINTS_BASE",
@@ -129,11 +129,6 @@ func TestLoadDefaults(t *testing.T) {
 		{"PauseAllWrites", cfg.PauseAllWrites, false},
 		{"EnableImageRepost", cfg.EnableImageRepost, true},
 		{"EnableAutonomousPost", cfg.EnableAutonomousPost, false},
-		// ON as of M11, and that is the point of the milestone rather than a slip. Word
-		// games were switched off by a compile-time constant, then by a flag defaulting
-		// false, and a game nobody can play is not a conservative default: it is a
-		// feature that does not exist.
-		{"EnableWordGames", cfg.EnableWordGames, true},
 		// Deliberately differs from the old in-code constant, which was true.
 		// See the field comment: none of the transcription toolchain exists in a
 		// distroless image, so on by default meant the only visible behavior in
@@ -165,7 +160,7 @@ func TestLoadReportsEveryError(t *testing.T) {
 	t.Setenv("PEREGRINE_MAX_NGRAM", "not-a-number")
 	t.Setenv("PEREGRINE_AGGRO_CHANCE", "7")           // out of range
 	t.Setenv("PEREGRINE_INGEST_TICK", "10 parsecs")   // not a duration
-	t.Setenv("PEREGRINE_ENABLE_WORD_GAMES", "ture")   // typo, must not read as false
+	t.Setenv("PEREGRINE_GAMES", "scramble,wheeel")    // typo, must not read as off
 	t.Setenv("LOG_LEVEL", "dbeug")                    // typo, must not read as info
 	t.Setenv("PEREGRINE_SELF_MENTION_PATTERN", "a(b") // does not compile
 
@@ -178,7 +173,7 @@ func TestLoadReportsEveryError(t *testing.T) {
 		"PEREGRINE_MAX_NGRAM",
 		"PEREGRINE_AGGRO_CHANCE",
 		"PEREGRINE_INGEST_TICK",
-		"PEREGRINE_ENABLE_WORD_GAMES",
+		"PEREGRINE_GAMES",
 		"LOG_LEVEL",
 		"PEREGRINE_SELF_MENTION_PATTERN",
 	} {
@@ -283,13 +278,13 @@ func TestBoolAcceptedForms(t *testing.T) {
 	for in, want := range cases {
 		t.Run(in, func(t *testing.T) {
 			clearEnv(t)
-			t.Setenv("PEREGRINE_ENABLE_WORD_GAMES", in)
+			t.Setenv("PEREGRINE_ENABLE_IMAGE_REPOST", in)
 			cfg, err := Load()
 			if err != nil {
 				t.Fatalf("unexpected error for %q: %v", in, err)
 			}
-			if cfg.EnableWordGames != want {
-				t.Errorf("EnableWordGames for %q = %v, want %v", in, cfg.EnableWordGames, want)
+			if cfg.EnableImageRepost != want {
+				t.Errorf("EnableImageRepost for %q = %v, want %v", in, cfg.EnableImageRepost, want)
 			}
 		})
 	}
@@ -781,5 +776,47 @@ func TestADbPathThatDoesNotExistYetIsFine(t *testing.T) {
 
 	if _, err := Load(); err != nil {
 		t.Errorf("a fresh corpus directory was refused: %v", err)
+	}
+}
+
+// The games a server has when nobody says: everything but the wheel, which naming brings back.
+// A switch from before PEREGRINE_GAMES is reported and changes nothing.
+func TestGames(t *testing.T) {
+	for in, want := range map[string][]string{
+		"":                 defaultGames,
+		"none":             nil,
+		"wheel":            {GameWheel},
+		" math , scramble": {GameMath, GameScramble},
+	} {
+		clearEnv(t)
+		t.Setenv("PEREGRINE_GAMES", in)
+		t.Setenv("PEREGRINE_ENABLE_WHEEL", "true")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("%q: %v", in, err)
+		}
+		if !slices.Equal(cfg.Games, want) {
+			t.Errorf("%q gives %v, want %v", in, cfg.Games, want)
+		}
+		if got := RetiredSet(); !slices.Equal(got, []string{"PEREGRINE_ENABLE_WHEEL"}) {
+			t.Errorf("RetiredSet = %v", got)
+		}
+	}
+	if slices.Contains(defaultGames, GameWheel) {
+		t.Error("the wheel is on by default")
+	}
+}
+
+// A game somebody had switched off stays off across the upgrade, until PEREGRINE_GAMES says.
+func TestARetiredSwitchStillTurnsAGameOff(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("PEREGRINE_ENABLE_WORD_GAMES", "false")
+	cfg, err := Load()
+	if err != nil || !slices.Equal(cfg.Games, []string{GameQuickdraw}) {
+		t.Errorf("games %v, %v; want quickdraw alone", cfg.Games, err)
+	}
+	t.Setenv("PEREGRINE_GAMES", "math")
+	if cfg, err = Load(); err != nil || !slices.Equal(cfg.Games, []string{GameMath}) {
+		t.Errorf("games %v, %v; want what PEREGRINE_GAMES names", cfg.Games, err)
 	}
 }

@@ -1,12 +1,12 @@
 package games
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,6 +35,9 @@ const (
 	qdPrefix = "qd"
 	qdJoin   = qdPrefix + ":join"
 	qdFire   = qdPrefix + ":fire"
+	// qdAgain is on a result card: another round, at the stake after the second colon, or the
+	// server's default ante with none.
+	qdAgain = qdPrefix + ":again"
 
 	// quickdrawKey is the per-guild blob of channel standings, member records and held antes,
 	// in the leaderboard bucket beside the wallet.
@@ -230,17 +233,24 @@ func unhold(escrow map[uint64]map[uint64]int64, ch, user uint64, stake int64) {
 
 // handleQuickdraw is /game quickdraw [stake]: open a lobby with the caller in it.
 func (s *Service) handleQuickdraw(i *discordguard.Interaction) {
+	o, named := i.Options[optStake]
+	s.openQuickdraw(i, int64(o.Int), named)
+}
+
+// openQuickdraw opens a lobby for a command or a press on again, and reports whether it did.
+// Every exit answers.
+func (s *Service) openQuickdraw(i *discordguard.Interaction, stake int64, named bool) bool {
 	if !s.quickdrawOn() {
 		s.guard.Respond(i, "quickdraw is off right now", true)
-		return
+		return false
 	}
 	if i.GuildID == "" {
 		s.guard.Respond(i, "quickdraw runs in a server", true)
-		return
+		return false
 	}
 	if !s.allowed(i.GuildID, i.ChannelID) {
 		s.guard.Respond(i, "games are restricted to another channel", true)
-		return
+		return false
 	}
 	guild, err1 := strconv.ParseUint(i.GuildID, 10, 64)
 	ch, err2 := strconv.ParseUint(i.ChannelID, 10, 64)
@@ -248,55 +258,59 @@ func (s *Service) handleQuickdraw(i *discordguard.Interaction) {
 	user, err3 := strconv.ParseUint(userID, 10, 64)
 	if err1 != nil || err2 != nil || err3 != nil {
 		s.guard.Respond(i, "something went wrong on peregrine's side; try again in a moment", true)
-		return
+		return false
 	}
 	// Loads this guild's standings and refunds stale holds before anything new is held.
 	if _, err := s.state(i.GuildID); err != nil {
 		log.Printf("[QUICKDRAW] /%s %s: %v", commandName, quickdrawCommandName, err)
 		s.guard.Respond(i, "something went wrong on peregrine's side; try again in a moment", true)
-		return
+		return false
 	}
 
-	// A card still up is a round that ended and is still being paid; a new one now would
-	// take its card.
-	s.mu.Lock()
-	_, carded := s.qdCards[ch]
-	s.mu.Unlock()
-	if carded {
-		s.guard.Respond(i, "a round is already running here", true)
-		return
-	}
-
-	stake := int64(i.Options[optStake].Int)
-	_, named := i.Options[optStake]
 	if !named {
 		// The server's default ante, so a round is for something unless somebody says
 		// otherwise.
 		stake = s.opts.QuickdrawStake
 	}
-	v, err := s.draws.Open(guild, ch, user, stake, time.Now())
+	// quickdrawLive also covers a round that ended and is still being paid, which the engine
+	// has already forgotten.
+	var v quickdraw.Verdict
+	open := func(stake int64) error {
+		return s.claim(i.ChannelID, quickdrawCommandName, func() error {
+			if s.quickdrawLive(i.ChannelID) {
+				return quickdraw.ErrBusy
+			}
+			var err error
+			v, err = s.draws.Open(guild, ch, user, stake, time.Now())
+			return err
+		})
+	}
+	err := open(stake)
 	switch {
+	case errors.Is(err, errPlaying):
+		s.guard.Respond(i, "a game is already running here", true)
+		return false
 	case errors.Is(err, quickdraw.ErrBusy):
 		s.guard.Respond(i, "a round is already running here", true)
-		return
+		return false
 	case errors.Is(err, quickdraw.ErrStake):
 		s.guard.Respond(i, fmt.Sprintf("a stake is 0 to %s gold", commas(int(s.draws.Rules().MaxStake))), true)
-		return
+		return false
 	case err != nil:
 		s.guard.Respond(i, "too many rounds are running; try again in a minute", true)
-		return
+		return false
 	}
 	if err := s.escrow(i.GuildID, ch, user, v.Debit); err != nil {
 		s.draws.Leave(ch, user)
 		if named || !errors.Is(err, errBroke) {
 			s.refuseStake(i, err, v.Debit)
-			return
+			return false
 		}
 		// Short of a default nobody chose: play for the record rather than refuse. Tried
 		// at the hold itself, so no wallet read can go stale in between.
-		if v, err = s.draws.Open(guild, ch, user, 0, time.Now()); err != nil {
+		if err := open(0); err != nil {
 			s.guard.Respond(i, "a round is already running here", true)
-			return
+			return false
 		}
 	}
 	s.qdName(ch, user, name)
@@ -306,12 +320,14 @@ func (s *Service) handleQuickdraw(i *discordguard.Interaction) {
 		// Nobody can join a lobby they cannot see; give the host's ante back.
 		s.qdFinish(ch, s.draws.Abort(ch), false)
 		s.guard.Respond(i, "couldn't post the round here", true)
-		return
+		return false
 	}
 	s.mu.Lock()
 	s.qdCards[ch] = msg.ID.String()
 	s.mu.Unlock()
+	s.noteStart(i.ChannelID, quickdrawCommandName)
 	s.guard.Respond(i, "you're in; first shot after the draw wins", true)
+	return true
 }
 
 func (s *Service) refuseStake(i *discordguard.Interaction, err error, stake int64) {
@@ -330,6 +346,13 @@ func (s *Service) handleQuickdrawButton(i *discordguard.Interaction) {
 	user, err2 := strconv.ParseUint(userID, 10, 64)
 	if err1 != nil || err2 != nil || s.draws == nil {
 		s.guard.Acknowledge(i)
+		return
+	}
+	if rest, ok := strings.CutPrefix(i.CustomID, qdAgain); ok {
+		stake, err := strconv.ParseInt(strings.TrimPrefix(rest, ":"), 10, 64)
+		if s.openQuickdraw(i, stake, err == nil) {
+			s.guard.Delete(i.ChannelID, i.MessageID) // the new lobby replaces the old result
+		}
 		return
 	}
 	// A press on a card that is not this channel's live round (an old one, or one from before
@@ -415,52 +438,40 @@ func (s *Service) Shoot(channelID, messageID, authorID string) {
 	s.shootByMessage(channelID, messageID, authorID)
 }
 
-// HouseRound opens a free round with a purse when a channel has earned one. Chat calls it after
-// the learn gate, so a refused message (spam) is not another roll at minted gold.
+// houseReady is whether a guild's purse cooldown has passed.
 //
 // The purse is minted, so the cooldown is per GUILD, not per channel (busy channels must not
-// multiply it), and any round ending restarts it (qdFinish), so a house lobby never lands
-// under the result card of the round before it.
-func (s *Service) HouseRound(guildID, channelID string) {
-	if !s.quickdrawOn() || !s.opts.QuickdrawAuto || s.counter == nil || !s.allowed(guildID, channelID) {
-		return
+// multiply it), and any round ending restarts it (qdFinish).
+func (s *Service) houseReady(guildID string) bool {
+	guild, err := strconv.ParseUint(guildID, 10, 64)
+	if err != nil || !s.opts.QuickdrawAuto {
+		return false
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.houseCooled(guild)
+}
+
+// houseCooled is houseReady's check. Caller holds mu.
+func (s *Service) houseCooled(guild uint64) bool {
+	last, seen := s.qdAuto[guild]
+	return !seen || time.Since(last) >= s.opts.QuickdrawCooldown
+}
+
+// houseRound opens a free round with a purse, for the pool.
+func (s *Service) houseRound(guildID, channelID string) bool {
 	guild, err1 := strconv.ParseUint(guildID, 10, 64)
 	ch, err2 := strconv.ParseUint(channelID, 10, 64)
 	if err1 != nil || err2 != nil {
-		return
-	}
-	if _, r := s.draws.Channel(ch); r != nil {
-		return
-	}
-	if s.wheels != nil {
-		if _, live := s.wheels.Snapshot(channelID); live {
-			return // the wheel's card owns the channel
-		}
-	}
-	now := time.Now()
-	// A card still up is a round the engine has ended and qdFinish has not cleared yet:
-	// opening now would hand it the new round's card.
-	blocked := func() bool {
-		_, carded := s.qdCards[ch]
-		last, seen := s.qdAuto[guild]
-		return carded || seen && now.Sub(last) < s.opts.QuickdrawCooldown
+		return false
 	}
 	s.mu.Lock()
-	no := blocked()
-	s.mu.Unlock()
-	// The counter is another package's lock, asked outside ours (the scramble's rule).
-	if no || s.counter.Count(channelID, s.opts.ActivityWindow) < s.opts.ActivityThreshold ||
-		rand.Float64() >= s.opts.TriggerChance {
-		return
-	}
-	s.mu.Lock()
-	if blocked() {
+	if !s.houseCooled(guild) {
 		s.mu.Unlock()
-		return // another message won the race
+		return false // another channel in this guild won the race
 	}
 	prev, had := s.qdAuto[guild]
-	s.qdAuto[guild] = now
+	s.qdAuto[guild] = time.Now()
 	s.mu.Unlock()
 	// A refusal before anything was posted gives the cooldown back; a refused post keeps it,
 	// so an ignored or paused channel does not retry (and log) on every message.
@@ -477,22 +488,31 @@ func (s *Service) HouseRound(guildID, channelID string) {
 	if _, err := s.state(guildID); err != nil {
 		log.Printf("[QUICKDRAW] No house round in %s: %v", channelID, err)
 		undo()
-		return
+		return false
 	}
-	v, err := s.draws.OpenHouse(guild, ch, 0, s.opts.QuickdrawPurse, now)
+	var v quickdraw.Verdict
+	err := s.claim(channelID, quickdrawCommandName, func() error {
+		if s.quickdrawLive(channelID) {
+			return quickdraw.ErrBusy
+		}
+		var err error
+		v, err = s.draws.OpenHouse(guild, ch, 0, s.opts.QuickdrawPurse, time.Now())
+		return err
+	})
 	if err != nil {
 		undo() // a round opened in between, or too many are running
-		return
+		return false
 	}
+	s.noteStart(channelID, quickdrawCommandName)
 	msg, ok := s.guard.SendCard(channelID, s.qdCard(ch, v.Round)...)
 	if !ok {
 		s.draws.Abort(ch) // nothing was held, so nothing to pay back
-		return
+		return false
 	}
 	s.mu.Lock()
 	s.qdCards[ch] = msg.ID.String()
 	s.mu.Unlock()
-	log.Printf("[QUICKDRAW] Opened a house round in %s for %d gold.", channelID, s.opts.QuickdrawPurse)
+	return true
 }
 
 // shootByMessage is any message in a channel whose round is past its lobby: a shot at the time
@@ -591,7 +611,9 @@ func (s *Service) qdApply(ch uint64, v quickdraw.Verdict) {
 	}
 }
 
-// qdFinish pays a round that ended, stores the standings and paints the last card.
+// qdFinish pays a round that ended, stores the standings and clears the channel: a round that
+// never happened takes its card with it at once, and a result stays up for the announcement
+// TTL, like a solved puzzle.
 //
 // Credits, the cleared hold, the standings, the member records and the weekly gold go in ONE
 // transaction, the wheel's rule, so a payout cannot half land. If it fails the hold is still on
@@ -619,7 +641,12 @@ func (s *Service) qdFinish(ch uint64, v quickdraw.Verdict, paint bool) {
 	}
 
 	if paint && msgID != "" {
-		s.guard.EditCard(strconv.FormatUint(ch, 10), msgID, s.qdResult(v, names)...)
+		chID := strconv.FormatUint(ch, 10)
+		if v.Kind == quickdraw.Settled && s.guard.EditCard(chID, msgID, s.qdResult(v, names)...) {
+			s.manager.DeleteLater(chID, msgID)
+		} else {
+			s.guard.Delete(chID, msgID)
+		}
 	}
 	if v.Kind == quickdraw.Settled && v.Winner != 0 {
 		log.Printf("[QUICKDRAW] Round in channel %d won in %d ms, %d paid.", ch, v.MS, v.Credits[v.Winner])
@@ -732,8 +759,10 @@ func (s *Service) qdCard(ch uint64, r quickdraw.Round) []discord.LayoutComponent
 	switch r.Phase {
 	case quickdraw.Lobby:
 		sub = fmt.Sprintf("-# %s · closes <t:%d:R>", stakeLine(r.Stake, r.Purse), r.LobbyEnds.Unix())
-		body = append(body, discord.NewTextDisplay(readout(lobbyFacts(r, st, names, s.draws.Rules().BountyPer))),
-			discord.NewTextDisplay("-# when it says draw, hit fire or say anything; too early and you're out"))
+		if facts := lobbyFacts(r, st, names, s.draws.Rules().BountyPer); len(facts) > 0 {
+			body = append(body, discord.NewTextDisplay(readout(facts)))
+		}
+		body = append(body, discord.NewTextDisplay("-# when it says draw, hit fire or say anything; too early and you're out"))
 		button = discord.NewPrimaryButton("join", qdJoin)
 	case quickdraw.Steady, quickdraw.Drawing:
 		accent = accentWarn
@@ -751,7 +780,7 @@ func (s *Service) qdCard(ch uint64, r quickdraw.Round) []discord.LayoutComponent
 	return []discord.LayoutComponent{discord.NewContainer(parts...).WithAccentColor(accent)}
 }
 
-// qdResult is the card a round ends on. It has no buttons: the round is over.
+// qdResult is the card a played round ends on, with one button for another.
 func (s *Service) qdResult(v quickdraw.Verdict, names map[uint64]string) []discord.LayoutComponent {
 	name := func(u uint64) string {
 		if n := names[u]; n != "" {
@@ -762,14 +791,8 @@ func (s *Service) qdResult(v quickdraw.Verdict, names map[uint64]string) []disco
 	var head, sub string
 	var facts [][2]string
 	accent := accentOK
-	switch {
-	case v.Kind == quickdraw.Cancelled:
-		accent = accentIdle
-		head, sub = "**quickdraw** · called off", "-# not enough players joined"
-	case v.Kind == quickdraw.Aborted:
-		accent = accentIdle
-		head, sub = "**quickdraw** · called off", "-# the draw didn't go out"
-	case v.Winner == 0:
+	switch v.Winner {
+	case 0:
 		accent = accentIdle
 		head, sub = "**quickdraw** · nobody hit", "-# nobody fired in time"
 	default:
@@ -778,6 +801,7 @@ func (s *Service) qdResult(v quickdraw.Verdict, names map[uint64]string) []disco
 		if v.Best {
 			sub += " · personal best"
 		}
+		facts = append(facts, runnersUp(v, name)...)
 		if v.Pot > 0 {
 			facts = append(facts, [2]string{"pot", commas(int(v.Pot))})
 		}
@@ -799,14 +823,38 @@ func (s *Service) qdResult(v quickdraw.Verdict, names map[uint64]string) []disco
 	}
 	// Named only when they played: a gunslinger who sat this round out keeps the title, and
 	// this round's names are all the card knows.
-	if names[v.Gunslinger] != "" && v.Kind == quickdraw.Settled {
+	if names[v.Gunslinger] != "" {
 		facts = append(facts, [2]string{"gunslinger", fmt.Sprintf("%s, %d in a row", name(v.Gunslinger), v.Streak)})
 	}
 	parts := []discord.ContainerSubComponent{discord.NewTextDisplay(head + "\n" + sub)}
 	if len(facts) > 0 {
 		parts = append(parts, discord.NewTextDisplay(readout(facts)))
 	}
+	again := qdAgain
+	if v.Round.Host != 0 { // a house round was free, so another is the default ante
+		again += ":" + strconv.FormatInt(v.Round.Stake, 10)
+	}
+	parts = append(parts, discord.NewActionRow(discord.NewSecondaryButton("again", again)))
 	return []discord.LayoutComponent{discord.NewContainer(parts...).WithAccentColor(accent)}
+}
+
+// runnersUp is second and third place with their times, which is what the losers want to see.
+func runnersUp(v quickdraw.Verdict, name func(uint64) string) [][2]string {
+	var shots []quickdraw.Player
+	for _, p := range v.Round.Players {
+		if !p.Out && p.ID != 0 && p.User != v.Winner {
+			shots = append(shots, p)
+		}
+	}
+	slices.SortFunc(shots, func(a, b quickdraw.Player) int {
+		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.ID, b.ID))
+	})
+	var out [][2]string
+	for i, p := range shots[:min(len(shots), 2)] {
+		ms := max(p.At.Sub(v.Round.Drawn).Milliseconds(), 1)
+		out = append(out, [2]string{[]string{"2nd", "3rd"}[i], fmt.Sprintf("%s, %d ms", name(p.User), ms)})
+	}
+	return out
 }
 
 func outNames(v quickdraw.Verdict, name func(uint64) string) string {
@@ -851,12 +899,12 @@ func lobbyFacts(r quickdraw.Round, st quickdraw.State, names map[uint64]string, 
 			in = append(in, n)
 		}
 	}
-	who := strings.Join(in, ", ")
-	if who == "" {
-		who = "nobody yet"
+	var facts [][2]string
+	if len(in) > 0 {
+		facts = append(facts, [2]string{"in", strings.Join(in, ", ")})
 	}
-	facts := [][2]string{{"in", who}}
-	if pot := int(r.Stake)*len(r.Players) + int(r.Purse); pot > 0 {
+	// An empty lobby's pot is the purse, which the line above already says.
+	if pot := int(r.Stake)*len(r.Players) + int(r.Purse); pot > 0 && len(in) > 0 {
 		facts = append(facts, [2]string{"pot", commas(pot)})
 	}
 	if st.Jackpot > 0 {

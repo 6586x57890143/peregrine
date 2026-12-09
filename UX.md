@@ -25,7 +25,9 @@ Two voices, and they must not be confused.
   game card are the point; a refusal, an acknowledgement and a wallet are not.
 - **Puzzles are plain messages**: an H2 scramble header, the mask outside backticks, deadpan
   chrome. They are posted and deleted often, and a plain message is the lightest thing that
-  reads well on a phone.
+  reads well on a phone. Math looks the same, with its hints as lines under the sum.
+- **A game cleans up after itself.** One that never started is deleted at once; a result stays
+  for `PEREGRINE_WORDGAME_ANNOUNCE_TTL`, then goes.
 - **Records are embeds**: the leaderboard and the wheel card. The wheel's strip art is a PNG
   served from `PEREGRINE_WHEEL_ASSET_URL`, never uploaded.
 - **Panels are Components V2 containers**, per DESIGN.md, sent through the guard's card

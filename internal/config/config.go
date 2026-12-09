@@ -206,8 +206,10 @@ type Config struct {
 	// They are not tuning knobs for their own sake: the timeout and the announcement TTL
 	// govern how much of the channel the game occupies, and the activity trigger governs
 	// whether the bot interrupts a conversation or joins one.
-	EnableWordGames bool   // PEREGRINE_ENABLE_WORD_GAMES
-	WordGameMode    string // PEREGRINE_WORDGAME_FREQUENCY_MODE
+	// Games is which games exist here: their commands, and for all but the wheel their place
+	// in the pool a busy channel draws from.
+	Games        []string // PEREGRINE_GAMES
+	WordGameMode string   // PEREGRINE_WORDGAME_FREQUENCY_MODE
 
 	// WordGameChannels restricts where puzzles may run at all: automatic starts, the
 	// interval poster and the operator commands. Empty means anywhere, and cmd/bot falls
@@ -231,13 +233,6 @@ type Config struct {
 	WordGameGauntletMax       int           // PEREGRINE_WORDGAME_GAUNTLET_MAX
 	WordGameGauntletGap       time.Duration // PEREGRINE_WORDGAME_GAUNTLET_GAP
 
-	// The wheel, M35: a Wheel of Fortune match somebody opens with /wheel. On by default
-	// for the reason word games are: it posts nothing unprompted, and a command that only
-	// exists when an operator remembered a flag is a feature nobody finds.
-	EnableWheel bool // PEREGRINE_ENABLE_WHEEL
-	// Quickdraw: a reaction duel somebody opens with /game quickdraw. On by default for the
-	// wheel's reason.
-	EnableQuickdraw bool // PEREGRINE_ENABLE_QUICKDRAW
 	// The default ante for /game quickdraw, and the free house rounds busy channels get.
 	QuickdrawStake    int           // PEREGRINE_QUICKDRAW_STAKE
 	QuickdrawAuto     bool          // PEREGRINE_QUICKDRAW_AUTO
@@ -529,7 +524,7 @@ func Load() (*Config, error) {
 		// the feature is engagement: a game nobody can play is not a conservative
 		// default, it is a feature that does not exist. The failure mode of having it on
 		// is that the bot occasionally posts a puzzle, which is what it is for.
-		EnableWordGames:  l.boolVal("PEREGRINE_ENABLE_WORD_GAMES", true),
+		Games:            l.games("PEREGRINE_GAMES"),
 		WordGameMode:     l.enum("PEREGRINE_WORDGAME_FREQUENCY_MODE", WordGameModeActivity, WordGameModeInterval, WordGameModeActivity),
 		WordGameChannels: l.csv("PEREGRINE_WORDGAME_CHANNELS"),
 
@@ -588,8 +583,6 @@ func Load() (*Config, error) {
 		WordGameGauntletMax: l.intVal("PEREGRINE_WORDGAME_GAUNTLET_MAX", 10, 1, 50),
 		WordGameGauntletGap: l.dur("PEREGRINE_WORDGAME_GAUNTLET_GAP", 5*time.Second, 0, 5*time.Minute),
 
-		EnableWheel:     l.boolVal("PEREGRINE_ENABLE_WHEEL", true),
-		EnableQuickdraw: l.boolVal("PEREGRINE_ENABLE_QUICKDRAW", true),
 		// Bounded by the engine's MaxStake. The purse is minted gold, so the cooldown is what
 		// keeps it from inflating wallets: one house round per server per cooldown.
 		QuickdrawStake:    l.intVal("PEREGRINE_QUICKDRAW_STAKE", 10, 0, 1000),
@@ -770,6 +763,42 @@ func DeferredSet() []string {
 	return out
 }
 
+// The games PEREGRINE_GAMES can name.
+const (
+	GameScramble  = "scramble"
+	GameMath      = "math"
+	GameQuickdraw = "quickdraw"
+	GameWheel     = "wheel"
+)
+
+// defaultGames leaves the wheel out: a ten-minute match is a different thing from a game a
+// busy channel can finish in a minute. Naming it brings it back whole.
+var defaultGames = []string{GameScramble, GameMath, GameQuickdraw}
+
+// HasGame reports whether a game is on.
+func (c *Config) HasGame(name string) bool { return slices.Contains(c.Games, name) }
+
+// retiredSwitches are the variables PEREGRINE_GAMES replaced, and the games each one covered.
+var retiredSwitches = []struct {
+	key   string
+	games []string
+}{
+	{"PEREGRINE_ENABLE_WORD_GAMES", []string{GameScramble, GameMath}},
+	{"PEREGRINE_ENABLE_QUICKDRAW", []string{GameQuickdraw}},
+	{"PEREGRINE_ENABLE_WHEEL", []string{GameWheel}},
+}
+
+// RetiredSet returns the retired switches that are still set, for a startup warning.
+func RetiredSet() []string {
+	var out []string
+	for _, sw := range retiredSwitches {
+		if strings.TrimSpace(os.Getenv(sw.key)) != "" {
+			out = append(out, sw.key)
+		}
+	}
+	return out
+}
+
 // loader accumulates parse and range failures so Load can report all of them.
 type loader struct {
 	errs []error
@@ -928,6 +957,36 @@ func (l *loader) csv(key string) []string {
 		}
 	}
 	return out
+}
+
+// games is a csv of game names. Unset is the default set and "none" is no games; a name nobody
+// knows is an error, or a typo would read as a game being switched off.
+//
+// Unset, a retired switch that says off still takes its games out: an upgrade must not start
+// posting games somebody had turned off. One that says on adds nothing, which is how the wheel
+// retires.
+func (l *loader) games(key string) []string {
+	names := l.csv(key)
+	switch {
+	case len(names) == 0:
+		names = slices.Clone(defaultGames)
+		for _, sw := range retiredSwitches {
+			if strings.TrimSpace(os.Getenv(sw.key)) != "" && !l.boolVal(sw.key, true) {
+				names = slices.DeleteFunc(names, func(n string) bool { return slices.Contains(sw.games, n) })
+			}
+		}
+		return names
+	case len(names) == 1 && names[0] == "none":
+		return nil
+	}
+	known := []string{GameScramble, GameMath, GameQuickdraw, GameWheel}
+	for _, n := range names {
+		if !slices.Contains(known, n) {
+			l.errs = append(l.errs, fmt.Errorf("%s: %q is not a game; use %s, or none",
+				key, n, strings.Join(known, ", ")))
+		}
+	}
+	return names
 }
 
 // ids is a csv of snowflakes. A typo would quietly stop a channel being learned, so it is

@@ -206,7 +206,16 @@ func (s *Service) handleWheel(i *discordguard.Interaction) {
 	}
 
 	userID, name := interactionPlayer(i)
-	u, err := s.wheels.Open(i.GuildID, i.ChannelID, userID, name)
+	var u wheel.Update
+	err := s.claim(i.ChannelID, gameWheel, func() error {
+		var err error
+		u, err = s.wheels.Open(i.GuildID, i.ChannelID, userID, name)
+		return err
+	})
+	if errors.Is(err, errPlaying) {
+		s.guard.Respond(i, "a game is already running here", true)
+		return
+	}
 	if err != nil {
 		msg, known := wheelRefusal(err)
 		if !known {
@@ -226,6 +235,7 @@ func (s *Service) handleWheel(i *discordguard.Interaction) {
 		s.guard.Respond(i, "could not post there: the channel is on the ignore list, or writes are paused", true)
 		return
 	}
+	s.noteStart(i.ChannelID, gameWheel)
 	s.guard.Respond(i, "lobby's up", true)
 	log.Printf("[WHEEL] Opened a lobby in channel %s.", i.ChannelID)
 }
