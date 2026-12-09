@@ -369,9 +369,11 @@ These are the product.
 - **Replies.** The `chat` reactor is a table of steps; only commands consume a message. A command
   matches the whole trimmed message, so a reply that happens to start with one is still a reply.
 - **Custom emotes.** `:shortcode:` resolves against the guilds in the state cache.
-- **Games.** Word scrambles with a hint ladder and gauntlets, the wheel, and quickdraw (first
-  shot after a random draw takes the pot, judged on Discord's timestamps), all under `/game`, on
-  the shared bird game library (`skua/game`).
+- **Games.** Word scrambles and generated mental math, both with a hint ladder and gauntlets, and
+  quickdraw (first shot after a random draw takes the pot, judged on Discord's timestamps), all
+  under `/game`, on the shared bird game library (`skua/game`). `PEREGRINE_GAMES` says which are
+  on; the wheel is built and off. A busy channel gets one roll a message for one game from that
+  pool, and holds one game at a time.
   `/leaderboard` and `/wallet` stand alone. Engines do no I/O; the service
   sends through the guard.
 - **Bird aggro.** Targets someone the bot has seen speak recently, from the activity tracker.

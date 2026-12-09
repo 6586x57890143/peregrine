@@ -136,16 +136,14 @@ func registerServices(
 	} else {
 		log.Info("word game dictionary loaded", "words", dict.Len())
 	}
-	manager := scramble.NewManager(dict, nil, tracker, scramble.Options{
-		Timeout:           cfg.WordGameTimeout,
-		AnnounceTTL:       cfg.WordGameAnnounceTTL,
-		ActivityWindow:    cfg.WordGameActivityWindow,
-		ActivityThreshold: cfg.WordGameActivityThreshold,
-		TriggerChance:     cfg.WordGameTriggerChance,
-		HintAfter:         cfg.WordGameHintAfter,
-		HintLevels:        cfg.WordGameHintLevels,
-		GauntletMax:       cfg.WordGameGauntletMax,
-		GauntletGap:       cfg.WordGameGauntletGap,
+	// No counter and no trigger: the games service rolls for every game at once.
+	manager := scramble.NewManager(dict, nil, nil, scramble.Options{
+		Timeout:     cfg.WordGameTimeout,
+		AnnounceTTL: cfg.WordGameAnnounceTTL,
+		HintAfter:   cfg.WordGameHintAfter,
+		HintLevels:  cfg.WordGameHintLevels,
+		GauntletMax: cfg.WordGameGauntletMax,
+		GauntletGap: cfg.WordGameGauntletGap,
 	})
 
 	// The reactor is built before the features it calls, because it hands them nothing: they
@@ -181,7 +179,7 @@ func registerServices(
 	// off and says so, rather than taking the bot down with it. A nil list gives a manager that
 	// reports unavailable, which also keeps /wheel and /wallet out of the command set.
 	var wheelPuzzles *wheel.Puzzles
-	if cfg.EnableWheel {
+	if cfg.HasGame(config.GameWheel) {
 		wheelPuzzles, err = wheel.LoadPuzzles(cfg.WheelPuzzles)
 		switch {
 		case err != nil:
@@ -204,9 +202,10 @@ func registerServices(
 	})
 
 	gamesSvc := games.New(corpora, guard, manager, wheels, tracker, resolver, members, games.Options{
-		Enabled:             cfg.EnableWordGames,
-		Wheel:               cfg.EnableWheel,
-		Quickdraw:           cfg.EnableQuickdraw,
+		Enabled:             cfg.HasGame(config.GameScramble),
+		Math:                cfg.HasGame(config.GameMath),
+		Wheel:               cfg.HasGame(config.GameWheel),
+		Quickdraw:           cfg.HasGame(config.GameQuickdraw),
 		QuickdrawStake:      int64(cfg.QuickdrawStake),
 		QuickdrawAuto:       cfg.QuickdrawAuto,
 		QuickdrawPurse:      int64(cfg.QuickdrawPurse),

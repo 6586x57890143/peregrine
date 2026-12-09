@@ -185,6 +185,10 @@ func (l *Learner) mentionPattern() *regexp.Regexp {
 	return l.mention
 }
 
+// MaxHistory is the bound on the dedup window, for a caller marking a message seen without
+// learning it.
+func (l *Learner) MaxHistory() int { return l.opts.MaxHistory }
+
 // Message ingests one message: the gate, the dedup window, the author's stats, the topic
 // counts, the name associations, the co-occurrence window and the n-grams.
 //

@@ -442,10 +442,10 @@ func TestWheelIsNotRegisteredWhenDisabledOrUnavailable(t *testing.T) {
 		}
 		return false
 	}
-	if defs := definitions(false, false, false); has(defs, wheelCommandName) || has(defs, walletCommandName) {
+	if defs := definitions(offered{}); has(defs, wheelCommandName) || has(defs, walletCommandName) {
 		t.Fatal("the wheel's commands were registered with the wheel off")
 	}
-	if defs := definitions(false, true, false); !has(defs, wheelCommandName) || !has(defs, walletCommandName) || !has(defs, boardCommandName) || !has(defs, configCommandName) {
+	if defs := definitions(offered{wheel: true}); !has(defs, wheelCommandName) || !has(defs, walletCommandName) || !has(defs, boardCommandName) || !has(defs, configCommandName) {
 		t.Fatal("the wheel's commands are missing with the wheel on")
 	}
 

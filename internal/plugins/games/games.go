@@ -164,17 +164,23 @@ type Options struct {
 	// exists to create does not exist. Same shape as the HINT_AFTER/TIMEOUT check next to it.
 	PointsBase int
 
+	// Math turns on /game math.
+	Math bool
+
 	// Quickdraw turns on /game quickdraw.
 	Quickdraw bool
 	// QuickdrawStake is the ante when /game quickdraw names none (lowered to 0 for a host
 	// who cannot cover it, so the command never refuses for a default nobody chose).
 	QuickdrawStake int64
-	// QuickdrawAuto opens free house rounds in busy channels, with QuickdrawPurse for the
-	// winner, at most one per channel per QuickdrawCooldown. Busy is the scramble's
-	// definition: ActivityThreshold messages in ActivityWindow, then TriggerChance a message.
+	// QuickdrawAuto lets the pool open free house rounds, with QuickdrawPurse for the winner, at
+	// most one per server per QuickdrawCooldown.
 	QuickdrawAuto     bool
 	QuickdrawPurse    int64
 	QuickdrawCooldown time.Duration
+
+	// When a channel has earned a game nobody asked for: ActivityThreshold messages in
+	// ActivityWindow, then TriggerChance a message, and none within ActivityWindow of the
+	// channel's last game.
 	ActivityWindow    time.Duration
 	ActivityThreshold int
 	TriggerChance     float64
@@ -217,6 +223,11 @@ type Service struct {
 	client     *bot.Client
 	dispatcher *core.Dispatcher
 
+	// startMu makes "is this channel free" and "start a game in it" one step (claim). started,
+	// under mu, is each channel's last game, for the cooldown and for not repeating it.
+	startMu sync.Mutex
+	started map[string]lastStart
+
 	// The wheel's per-channel bookkeeping, under mu, both bounded by the live matches because
 	// every exit from a match goes through finishWheel or the abandon path, which delete both.
 	// wheelPostedAt is when the current card went up, for the repost decision; wheelPaintFails
@@ -241,6 +252,7 @@ func New(corpora *storage.Set, guard Guard, manager *scramble.Manager, wheels *w
 		corpora: corpora, guard: guard, manager: manager, wheels: wheels,
 		counter: counter, resolver: resolver, members: members, opts: opts,
 		guilds:          map[string]*guildState{},
+		started:         map[string]lastStart{},
 		wheelPostedAt:   map[string]time.Time{},
 		wheelPaintFails: map[string]int{},
 		draws:           quickdraw.New(quickdraw.Rules{}, nil),
@@ -300,9 +312,10 @@ func (s *Service) Start(ctx context.Context) error {
 		Fn:        func(context.Context) { s.maybeReset() },
 	}}
 
-	if s.opts.Enabled {
+	// Any game, not only the puzzles: this is also what clears finished games' cards away.
+	if s.anyOn() {
 		loops = append(loops, core.Loop{
-			Name:  "wordgame-sweep",
+			Name:  "games-sweep",
 			Every: s.opts.SweepTick,
 			Fn: func(context.Context) {
 				s.sweep()
@@ -389,6 +402,16 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 
+	// Messages last: a dead puzzle left in a channel is untidy, a lost board is a lost week.
+	defer func() {
+		for _, p := range s.manager.Drain() {
+			if ctx.Err() != nil {
+				return
+			}
+			s.guard.Delete(p.ChannelID, p.MessageID)
+		}
+	}()
+
 	var firstErr error
 	for _, guildID := range loaded {
 		if err := s.saveBoard(guildID); err != nil && firstErr == nil {
@@ -405,17 +428,12 @@ func (s *Service) Shutdown(ctx context.Context) error {
 // puzzle exchange rather than a judgement about the content. Consuming it would stop the bot
 // learning from a legitimate message because of a housekeeping decision (SPEC.md section 10).
 func (s *Service) Guess(guildID, channelID, messageID, content, authorID, displayName string) bool {
-	if !s.opts.Enabled || !s.manager.Available() {
+	if !s.scrambleOn() && !s.mathOn() {
 		return false
 	}
 
 	won, solved := s.manager.Guess(channelID, content)
 	if !solved {
-		// No win. Start a game if the channel has earned one. The Manager asks the shared
-		// activity tracker how busy the channel has been rather than counting for itself.
-		if s.allowed(guildID, channelID) && s.manager.MaybeStart(channelID) {
-			s.start(channelID)
-		}
 		return false
 	}
 
@@ -496,7 +514,7 @@ func (s *Service) Command(cmd, arg, guildID, channelID string, who Requester) bo
 		// Only a command when word games are available at all. With the feature off it is
 		// not a command, so the caller treats it as chat, which is what it is. Consuming it
 		// would mean the bot silently ignored a message for a feature that is not running.
-		if !s.opts.Enabled || !s.manager.Available() {
+		if !s.scrambleOn() {
 			return false
 		}
 		s.startOnRequest(guildID, channelID, who, arg)
@@ -588,14 +606,16 @@ func (s *Service) MayStart(guildID string, r Requester) bool {
 	})
 }
 
-// start begins a puzzle and announces it.
+// start begins the next puzzle of a channel's run, or a word when it has none, and announces
+// it. It does not claim the channel: the run already has it.
 //
 // Announcing and recording the message ID are two steps because the ID does not exist until
 // the send has happened, and the send can be refused: the guard turns down a paused bot or
 // an ignored channel. A game whose announcement was refused is abandoned rather than left as
 // an invisible puzzle blocking the channel until it times out.
 func (s *Service) start(channelID string) {
-	g, err := s.manager.Start(channelID)
+	kind := s.manager.GauntletKind(channelID)
+	g, err := s.newPuzzle(channelID, kind, "")
 	if err != nil {
 		// ErrGameInProgress is ordinary and ErrNoDictionary is checked by the caller, so
 		// neither is worth more than this.
@@ -608,6 +628,7 @@ func (s *Service) start(channelID string) {
 		s.manager.Abandon(channelID)
 		return
 	}
+	s.noteStart(channelID, puzzleName(kind))
 	log.Printf("[WORDGAME] Started a game in channel %s.", channelID)
 }
 
@@ -661,8 +682,11 @@ func (s *Service) points(g *scramble.Game) int {
 // The first one starts here and every later one from the sweep, which is what makes the run
 // advance on the previous puzzle CONCLUDING rather than on a clock.
 func (s *Service) startGauntlet(channelID string, n int) {
-	queued, err := s.manager.Queue(channelID, n)
+	queued, err := s.claimRun(channelID, "", n)
 	switch {
+	case errors.Is(err, errPlaying):
+		s.guard.Send(channelID, "a game is already running here")
+		return
 	case errors.Is(err, scramble.ErrGauntletInProgress):
 		remaining, total := s.manager.Gauntlet(channelID)
 		s.guard.Send(channelID, fmt.Sprintf(
@@ -728,9 +752,9 @@ func (s *Service) startOnRequest(guildID, channelID string, who Requester, arg s
 		return
 	}
 
-	g, err := s.manager.StartWord(channelID, arg)
+	g, err := s.claimPuzzle(channelID, "", arg)
 	switch {
-	case errors.Is(err, scramble.ErrGameInProgress):
+	case inProgress(err):
 		// Reported to the channel, because the operator asked for something and deserves to
 		// know why it did not happen.
 		s.guard.Send(channelID, "a game is already running here")
@@ -763,6 +787,13 @@ func (s *Service) startOnRequest(guildID, channelID string, who Requester, arg s
 		return
 	}
 	log.Printf("[WORDGAME] Started a game on request in channel %s.", channelID)
+}
+
+// inProgress reports whether a puzzle was refused because the channel is taken: by a puzzle, by
+// a run of another kind, or by another game.
+func inProgress(err error) bool {
+	return errors.Is(err, scramble.ErrGameInProgress) || errors.Is(err, scramble.ErrGauntletInProgress) ||
+		errors.Is(err, errPlaying)
 }
 
 // maybeInterval posts a puzzle when interval mode is on and its period has elapsed.
@@ -801,14 +832,11 @@ func (s *Service) maybeInterval() {
 	}
 }
 
-// startInterval posts a puzzle on a timer, in interval mode.
+// startInterval starts a game from the pool on a timer, in interval mode.
 //
 // It picks the busiest channel the bot can see, for the same reason the activity trigger
 // exists at all: a puzzle in a dead channel is the bot talking to itself.
 func (s *Service) startInterval(guildID string) {
-	if !s.manager.Available() {
-		return
-	}
 	// Restricted to this guild, because the settings that decided to post are this guild's:
 	// picking the busiest channel bot-wide would post one server's scheduled puzzle into
 	// another server, on a schedule that server never set.
@@ -818,7 +846,7 @@ func (s *Service) startInterval(guildID string) {
 		log.Printf("[WORDGAME] No active channel found for an interval game in guild %s.", guildID)
 		return
 	}
-	s.start(channelID)
+	s.startAny(guildID, channelID)
 }
 
 // sweep ends expired puzzles, reveals hints and clears announcements whose time is up.
@@ -855,7 +883,7 @@ func (s *Service) sweep() {
 	}
 
 	for _, g := range s.manager.Expired() {
-		if announcement, ok := s.guard.Send(g.ChannelID, timeoutMessage(g.Word)); ok {
+		if announcement, ok := s.guard.Send(g.ChannelID, timeoutMessage(g)); ok {
 			s.manager.DeleteLater(g.ChannelID, announcement.ID.String())
 		}
 		s.guard.Delete(g.ChannelID, g.MessageID)

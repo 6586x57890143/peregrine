@@ -151,9 +151,8 @@ func (s settings) String() string {
 
 // panel is the settings as DESIGN.md's panel: the head, what just changed as checked lines,
 // the mode in the facts grid, and the lists under it with bold keys, since a code block would
-// show their mentions as raw markup. Quickdraw runs where the scramble does, so it shares
-// that line.
-func (s settings) panel(changed []string) []discord.LayoutComponent {
+// show their mentions as raw markup. Every game but the wheel shares one list.
+func (s settings) panel(changed []string, wheelOn bool) []discord.LayoutComponent {
 	parts := []discord.ContainerSubComponent{
 		discord.NewTextDisplay("**games** · settings\n-# change with /" + configCommandName),
 	}
@@ -168,12 +167,13 @@ func (s settings) panel(changed []string) []discord.LayoutComponent {
 	if s.Mode == ModeInterval {
 		facts = [][2]string{{"mode", "interval"}, {"every", shortDuration(s.Interval)}}
 	}
+	lists := []string{"**games** " + where(s.Channels)}
+	if wheelOn {
+		lists = append(lists, "**wheel** "+where(s.WheelChannels))
+	}
+	lists = append(lists, "**starters** "+strings.TrimPrefix(s.starters(), "started by "))
 	parts = append(parts, discord.NewTextDisplay(readout(facts)),
-		discord.NewTextDisplay(strings.Join([]string{
-			"**scramble, quickdraw** " + where(s.Channels),
-			"**wheel** " + where(s.WheelChannels),
-			"**starters** " + strings.TrimPrefix(s.starters(), "started by "),
-		}, "\n")))
+		discord.NewTextDisplay(strings.Join(lists, "\n")))
 	return []discord.LayoutComponent{discord.NewContainer(parts...).WithAccentColor(accentInfo)}
 }
 

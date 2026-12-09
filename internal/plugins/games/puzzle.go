@@ -61,7 +61,11 @@ func puzzleMessage(g *scramble.Game, points int) string {
 	// The call to action, back by request and lowercase like everything else. It costs a line
 	// on every puzzle, which is why it is the ONLY line above the scramble: the layout under it
 	// is unchanged, so the header still carries the word and the subtext still carries the rest.
-	lines := []string{"✨ **unscramble** ✨", "## " + g.Scrambled}
+	title := "✨ **unscramble** ✨"
+	if g.Kind == gameMath {
+		title = "✨ **solve it** ✨"
+	}
+	lines := []string{title, "## " + g.Scrambled}
 	meta := []string{}
 
 	if g.Rounds > 0 {
@@ -74,9 +78,13 @@ func puzzleMessage(g *scramble.Game, points int) string {
 		// underscore is italic markup and a mask is mostly underscores; inside an inline code
 		// span a backslash is literal, so backticks would render "p \_ \_ e". Monospace
 		// alignment is not worth either un-escaping that constant or growing a second Mask.
-		lines = append(lines, g.Mask())
+		if g.Kind == gameMath {
+			lines = append(lines, g.Hints()...)
+		} else {
+			lines = append(lines, g.Mask())
+		}
 		meta = append(meta, fmt.Sprintf("hint %d/%d", g.HintLevel, g.Rungs()))
-	} else {
+	} else if g.Kind == "" {
 		// The letter count earns its place only until a rung lands. After that the mask says the
 		// same thing more directly, and dropping it is what keeps the subtext to one line as it
 		// gains the round and hint counters.
@@ -100,8 +108,11 @@ func solvedMessage(winner, word string, solveTime time.Duration, points int) str
 // timeoutMessage announces that nobody got it.
 //
 // One line, and no consolation.
-func timeoutMessage(word string) string {
-	return fmt.Sprintf("nobody got **%s**", word)
+func timeoutMessage(g *scramble.Game) string {
+	if g.Kind == gameMath {
+		return fmt.Sprintf("nobody got **%s**; it was %s", g.Scrambled, g.Word)
+	}
+	return fmt.Sprintf("nobody got **%s**", g.Word)
 }
 
 // gauntletDoneMessage closes out a run and recaps what everybody took from it.

@@ -3,7 +3,7 @@ module github.com/6586x57890143/peregrine
 go 1.27.4
 
 require (
-	github.com/6586x57890143/skua/game v0.2.0
+	github.com/6586x57890143/skua/game v0.3.0
 	github.com/disgoorg/disgo v0.20.0
 	github.com/disgoorg/snowflake/v2 v2.0.3
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4

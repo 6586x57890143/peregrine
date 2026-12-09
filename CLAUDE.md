@@ -305,6 +305,16 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   the time; the service sends through the guard. An engine change is a skua PR and a new tag, then
   a bump here; never fork an engine into this repo. One sweep `RunLoop` per game, no goroutine or
   timer per round. `internal/leaderboard` is peregrine's own board format, ranked by `game.Rank`.
+- **The pool** (`pool.go`): every game is a row there, a subcommand and a route
+  (`TestThePoolMatchesTheCommands`). `PEREGRINE_GAMES` turns rows on; the wheel is off by default
+  and stays whole. `AutoStart` is one roll a message for one game, not the channel's last; never
+  give a game its own roll. Every start goes through `claim`, which checks that the channel is
+  free and starts the game under one lock: no I/O inside it, and `startMu` before `mu`. Only a
+  run's next round (`start`) skips it.
+- A game cleans up: never started is deleted at once, a result goes through
+  `manager.DeleteLater`, shutdown drains the rest. The sweep loop runs when any game is on.
+- Math is `skua/game/mental` through the scramble's `StartPuzzle`. A bare number typed at one
+  (`IsAnswer`, asked before `Guess`) is marked seen and not learned; it is never consumed.
 - Every game is a `/game` subcommand (M37). `/wordgame-config`, `/leaderboard`, `/wallet` stay
   top-level. `/peregrine-config` (the learn list) lives in this plugin too, for `Authorized`. `TestTheRegisteredCommandMatchesWhatTheHandlerReads` guards registration.
   `!wordgame` still works and refuses non-admins silently in channel (logged).
@@ -346,8 +356,8 @@ health,backup,ingest,repair,tuning,voicenote}`, each a `core.Service`.
   `quickdraw` blob in the same transaction as the wallet debit, refunded on load (a round does not
   outlive the process) and on shutdown, and cleared per player at settle, with credits, standings
   and weekly gold in one transaction. Weekly gold counts what a round earned, not the winner's own
-  ante. Runs where the scramble may. A busy channel (the scramble's threshold and chance) gets a
-  free house round (`OpenHouse`, rolled after the learn gate) whose purse is minted gold, so
+  ante. Runs where the scramble may. Its turn in the pool is a
+  free house round (`OpenHouse`) whose purse is minted gold, so
   `PEREGRINE_QUICKDRAW_COOLDOWN` per GUILD, restarted by any round ending, is what bounds it.
   No round opens while a channel's last card is up (qdFinish has not cleared it). No stake named
   is `PEREGRINE_QUICKDRAW_STAKE`, falling back to 0 at the hold for a host who cannot cover it.
